@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "touchdesigner-onnx-bridge"
+version = "0.0.1"
+description = "Run ONNX models on a webcam feed and send the results to TouchDesigner"
+readme = "README.md"
+license = "GPL-3.0-only"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "opencv-python",
+    "onnxruntime-gpu[cuda,cudnn]",
+    "python-osc",
+    "cv2-enumerate-cameras",
+]
+
+[project.optional-dependencies]
+# One-time model export (tools/export_models.py); brings PyTorch.
+export = ["ultralytics"]
+# Plots in tools/analyze_headtest.py
+analyze = ["matplotlib"]
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = ["onnx_bridge", "onnx_bridge.headtest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

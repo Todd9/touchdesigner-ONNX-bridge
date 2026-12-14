@@ -1,0 +1,142 @@
+# TouchDesigner ONNX Bridge
+
+Run ONNX models on a webcam feed in Python and send the results to TouchDesigner.
+It's the general-purpose sibling of
+[touchdesigner-rvm-bridge](https://github.com/Todd9/touchdesigner-rvm-bridge) and
+uses the same camera handling (stable camera IDs, reconnecting capture thread).
+
+> **Status: experiment.** For now this repo holds one tool, the **head distance
+> test**, for deciding which model gives the steadiest head distance (Z)
+> from a single webcam.
+
+## Head distance test
+
+The test runs several head and face models side by side on a live camera or a
+recorded clip. Each one's apparent head size becomes a distance in metres,
+and the tool shows how much each estimate jitters. Every frame goes to a
+live preview, to TouchDesigner over OSC, and to a CSV file for offline
+analysis.
+
+| Series | Model | What it measures |
+|---|---|---|
+| `yolo_n`, `yolo_m` | YOLOv8 head detector (nano/medium), trained on SCUT-HEAD | Head box, which works even with the face turned away |
+| `scrfd`, `scrfd10g` | InsightFace SCRFD 0.5GF / 10GF | Face box + 5 keypoints (eyes, nose, mouth corners) |
+| `tddfa` | 3DDFA_V2 (MobileNet-V1) | Scale of a fitted 3D face model, plus yaw/pitch/roll |
+| `…_crop` | same models | Runs on a full-resolution crop around last frame's box instead of the whole frame, so the head covers many more of the model's input pixels |
+
+`tddfa` tracks its own crop from frame to frame, starting from `scrfd_crop`'s
+box. `tddfa_box` instead crops from the SCRFD box every frame, which is how
+3DDFA_V2's own demo works.
+
+### Install
+
+```bat
+git clone https://github.com/Todd9/touchdesigner-ONNX-bridge.git
+cd touchdesigner-ONNX-bridge
+py -3.12 -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+**One-time model export.** The YOLO head and 3DDFA_V2 models only exist as
+PyTorch weights, so convert them once. Use a separate venv so PyTorch doesn't
+end up next to `onnxruntime-gpu`:
+
+```bat
+py -3.12 -m venv .venv-export
+.venv-export\Scripts\pip install ultralytics
+.venv-export\Scripts\python tools\export_models.py
+```
+
+This shallow-clones the two source repos with git, converts them, and writes
+the `.onnx` files to `%LOCALAPPDATA%\onnx_bridge\models`. PyTorch weight
+files can run code when loaded, so the script only loads them in PyTorch's
+restricted `weights_only` mode, against a list of known model classes. The
+SCRFD models download automatically on first use.
+
+### Run
+
+```bat
+python -m onnx_bridge.headtest --list-cameras
+python -m onnx_bridge.headtest --camera "YoloCam S3" --mode 1920x1080@60
+python -m onnx_bridge.headtest --source D:\clips\corridor_marks.mov
+python -m onnx_bridge.headtest --series yolo_m_crop,scrfd10g_crop,tddfa --source clip.mov
+```
+
+With `--source`, every frame of the file is processed, as fast as the models
+allow. On a live camera, frames that arrive while the models are still busy
+are skipped. For a fair comparison, record in TouchDesigner (ProRes or
+high-bitrate H.264, not HAP) and analyse the recording.
+
+The preview shows the camera with each series' box (thin rectangles are the
+crop regions), a live table, and a scrolling plot of distance per series.
+
+| Key | Action |
+|---|---|
+| `C` | Calibrate: stand at `--calib-distance` (default 1.5 m) and press C. Saved for later runs |
+| `space` | Pause |
+| `1`–`8` | Show/hide a series |
+| `R` | Reset tracking and the plot |
+| `Q` / `Esc` | Quit (prints a whole-run summary) |
+
+Until you calibrate, the series are scaled to agree with each other, so the
+plot overlays and the cm figures are comparable. Absolute distance only
+becomes meaningful after `C`.
+
+**Table columns:** `noise` is frame-to-frame jitter in cm (a robust estimate
+that ignores slow real movement). `rel` is noise as a percentage of distance,
+which is the fairest single number for comparing series. `spk` counts jumps
+larger than 6× the noise (the occasional big jumps a OneEuro filter lets
+through). `det%` is the detection rate, and `ms` is model time.
+
+### Analyse a run
+
+```bat
+python tools\analyze_headtest.py headtest_runs\20261214_101500_corridor_marks.csv
+```
+
+The analyzer compares **every** size metric in the CSV, not just the one
+shown live: box width, height and √(w·h), SCRFD eye distance (`iod`), the
+spread of the 5 keypoints (`kps`), and 3DDFA scale. It finds the periods when
+the person stood still, reports spread and peak-to-peak range within them,
+and lists the mean distance of each still segment, so you can check it
+against tape marks. It writes `_summary.txt` and `_plot.png` next to the CSV.
+
+### OSC to TouchDesigner
+
+The tool sends to `127.0.0.1:7402` (`--osc host:port`, `--no-osc`). Each value
+has its own address, so an **OSC In CHOP** on port 7402 gets one channel per
+value:
+
+| Address | Value |
+|---|---|
+| `/headtest/<series>/valid` | 1 when detected this frame |
+| `/headtest/<series>/z` | distance, metres |
+| `/headtest/<series>/u`, `/v` | head centre, 0–1 (v = 0 at the bottom) |
+| `/headtest/<series>/size` | size metric, pixels |
+| `/headtest/tddfa/yaw`, `/pitch`, `/roll` | degrees |
+
+That lets you test filters (Lag, Filter, your OneEuro) on each series inside TD.
+
+## Models and licences
+
+This repo is GPL-3.0. The models are not included in it.
+
+| Model | Source | Licence notes |
+|---|---|---|
+| SCRFD | [InsightFace](https://github.com/deepinsight/insightface) release packs `buffalo_sc` / `buffalo_l` | Code MIT; pretrained models are for **non-commercial research** only |
+| YOLOv8 head | [Abcfsa/YOLOv8_head_detector](https://github.com/Abcfsa/YOLOv8_head_detector) | No licence file. Converted on your machine, not redistributed. Ultralytics (AGPL-3.0) is only used by the export script |
+| 3DDFA_V2 | [cleardusk/3DDFA_V2](https://github.com/cleardusk/3DDFA_V2) | MIT |
+
+Check these before using any of them in paid work. The test exists to see
+which approach is worth pursuing, not to ship these exact weights.
+
+## Development
+
+```bat
+pip install -e .[dev]
+pytest
+```
+
+The tests cover geometry, box decoding, crop mapping and the noise
+statistics. They need no model files.

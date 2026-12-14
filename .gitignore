@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.test_models/
+*.onnx
+*.part
+build/
+dist/
+*.egg-info/
+.venv/
+headtest_runs/
