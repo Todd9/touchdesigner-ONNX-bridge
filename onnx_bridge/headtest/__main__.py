@@ -36,8 +36,8 @@ def parse_mode(text: str):
 
 def build_series(spec: str, model_dir: Path, providers, args):
     from ..models import ensure
-    from .detectors import Scrfd, Tddfa, YoloHead
-    from .series import DetectorSeries, FusedSeries, MedianSeries, TddfaSeries
+    from ..head.detectors import Scrfd, Tddfa, YoloHead
+    from ..head.series import DetectorSeries, FusedSeries, MedianSeries, TddfaSeries
 
     items = [s.strip() for s in spec.split(",") if s.strip()]
     names = [i.split(":")[0] for i in items]

@@ -1,2 +1,2 @@
-"""TouchDesigner ONNX bridge: camera -> ONNX models -> TouchDesigner."""
-__version__ = "0.0.1"
+"""TouchDesigner ONNX bridge: webcam -> RVM matting (Spout) + head tracking (OSC) -> TouchDesigner."""
+__version__ = "0.2.0"

@@ -9,5 +9,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install (CPU-only runtime for CI)
-        run: pip install numpy opencv-python-headless onnxruntime python-osc cv2-enumerate-cameras pytest
+        run: pip install numpy opencv-python-headless onnx onnxruntime python-osc cv2-enumerate-cameras pytest
+      - name: Check generated TouchDesigner script is up to date
+        run: |
+          python tools/build_td_setup.py
+          git diff --exit-code td/create_onnx_bridge_comp.py
       - run: pytest -q

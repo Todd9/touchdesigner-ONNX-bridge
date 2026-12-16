@@ -237,12 +237,25 @@ class TddfaSeries(Series):
         self.mode = mode
         self._rel: Optional[np.ndarray] = None  # roi relative to the fit: (dx, dy, side) / scale
 
+    # 3DDFA always returns a fit, face or no face. Without a face from the
+    # source series for this many frames, stop (and drop the tracked crop).
+    MAX_FRAMES_WITHOUT_FACE = 2
+
     def reset(self) -> None:
         super().reset()
         self._rel = None
+        self._no_face = 0
 
     def _measure(self, frame, results) -> Measurement:
         src = results.get(self.source)
+        if src is not None and src.valid:
+            self._no_face = 0
+        else:
+            self._no_face = getattr(self, "_no_face", 0) + 1
+            if self._no_face > self.MAX_FRAMES_WITHOUT_FACE:
+                self.last = Measurement()
+                self._rel = None
+                return Measurement()
         box_roi = roi_from_face_box(src.box) if src is not None and src.valid else None
         roi = box_roi
         if self.mode == "track" and self.last.valid and self._rel is not None:
@@ -330,3 +343,21 @@ class MedianSeries(Series):
         m = Measurement(valid=True, x=x, y=y, score=src.score)
         m.metrics = {"inv": 1.0 / z}
         return m
+
+
+def dependency_order(series: List[Series]) -> List[Series]:
+    """Run each series after the ones it reads from (anchor face, 3DDFA source, fused sources)."""
+    names = {s.name for s in series}
+
+    def deps(s):
+        d = [getattr(s, "anchor", None), getattr(s, "source", None)] + list(getattr(s, "sources", []))
+        return {x for x in d if x and x in names}
+
+    done, out, pending = set(), [], list(series)
+    while pending:
+        ready = [s for s in pending if deps(s) <= done] or pending[:1]  # (cycle: just go)
+        for s in ready:
+            out.append(s)
+            done.add(s.name)
+            pending.remove(s)
+    return out

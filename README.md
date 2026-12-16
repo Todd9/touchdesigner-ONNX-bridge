@@ -1,56 +1,49 @@
 # TouchDesigner ONNX Bridge
 
-Run ONNX models on a webcam feed in Python and send the results to TouchDesigner.
-It's the general-purpose sibling of
-[touchdesigner-rvm-bridge](https://github.com/Todd9/touchdesigner-rvm-bridge) and
-uses the same camera handling (stable camera IDs, reconnecting capture thread).
+A Python app that runs ONNX models on your webcam feed and sends the results
+to TouchDesigner. It currently runs two models side by side:
 
-> **Status: experiment.** For now this repo holds one tool, the **head distance
-> test**, for deciding which model gives the steadiest head distance (Z)
-> from a single webcam.
+- **Background removal** with [Robust Video Matting (RVM)](https://github.com/PeterL1n/RobustVideoMatting).
+  The camera image and RVM's soft alpha matte arrive over **Spout** as one RGBA
+  image, always as a matched pair.
+- **Head tracking:** where the viewer's head is, in metres, every frame over
+  **OSC**. It's built for head-coupled perspective (a dynamic frustum) and
+  presence triggers. It averages three face models and falls back to a head
+  detector when the face turns away.
 
-## Head distance test
+A TouchDesigner component starts the bridge, controls it over OSC, and gives
+you the image (TOP) and the head data (CHOP).
 
-The test runs several head and face models side by side on a live camera or a
-recorded clip. Each one's apparent head size becomes a distance in metres,
-and the tool shows how much each estimate jitters. Every frame goes to a
-live preview, to TouchDesigner over OSC, and to a CSV file for offline
-analysis.
+```
+ webcam ──► onnx_bridge (Python) ──Spout RGBA──────► TouchDesigner (Spout In TOP)
+              │   │  ▲
+              │   │  └──── OSC control ◄──── onnx_bridge COMP parameters
+              │   └──OSC head data (port 7402)──► OSC In CHOP (head/z, head/wall_out, …)
+              └──► optional virtual webcam (raw or matted) ──► MediaPipe, OBS, Zoom…
+```
 
-| Series | Model | What it measures |
-|---|---|---|
-| `yolo_n`, `yolo_m` | YOLOv8 head detector (nano/medium), trained on SCUT-HEAD | Head box, which works even with the face turned away |
-| `scrfd`, `scrfd10g` | InsightFace SCRFD 0.5GF / 10GF | Face box + 5 keypoints (eyes, nose, mouth corners) |
-| `tddfa` | 3DDFA_V2 (MobileNet-V1) | Scale of a fitted 3D face model, plus yaw/pitch/roll |
-| `…_crop` | same models | Runs on a full-resolution crop around the head instead of the whole frame, so the head covers many more of the model's input pixels |
-| `fused` | none (0 ms) | Geometric mean of other series' distances (`--fuse`, default `scrfd,scrfd_crop,tddfa`). Their noise is mostly independent, so averaging cuts it |
-| `fused_med` | none | Running median of `fused` over 5 frames (`--median`). Removes one-frame spikes and adds 2 frames of delay; nothing heavier, so filtering stays in TouchDesigner |
+The matting part started as
+[touchdesigner-rvm-bridge](https://github.com/Todd9/touchdesigner-rvm-bridge),
+which stays available as a matting-only app.
 
-Default: `yolo_n,scrfd,scrfd_crop,tddfa,fused,fused_med`. `yolo_n_crop` is still
-available, but it tested worse than plain YOLO.
+> **Status: v0.2.** The matting pipeline is the tested RVM bridge (Windows,
+> RTX 3090 Ti, 1080p60). The head tracker's models and settings come from
+> live tests with the [head distance test](docs/headtest.md). Head tracking
+> running *inside* the bridge is new and not yet tested on Windows. Please
+> report what you find.
 
-`tddfa` tracks its own crop from frame to frame, starting from `scrfd_crop`'s
-box. `tddfa_box` instead crops from the SCRFD box every frame, which is how
-3DDFA_V2's own demo works.
+## Requirements
 
-**Tracking:** YOLO's head box is chosen by the face detector. When SCRFD sees
-a face, YOLO uses the tightest head box containing that face, so a chair back
-or shelf clutter that looks like a head is ignored. When no face is visible
-(the person turned away), YOLO keeps following the box it had. Turn this off
-with `--yolo-anchor none`. The SCRFD series follow the face they already
-have, and switch to a face at least 1.5× larger. Crop mode:
-- the crop stays put until the head nears its edge or changes size a lot
-  (a crop that followed the box every frame made YOLO flip between two box
-  sizes)
-- the whole frame is checked every 15 frames for a closer person
-- a sudden size jump in the crop falls back to a full-frame pass
+- Windows 10/11 and an NVIDIA RTX GPU with a current driver
+- Python 3.10–3.13. This is a separate install from TouchDesigner's built-in Python.
+- TouchDesigner 2023 or newer
+- Optional, for the virtual webcam output: the
+  [Unity Capture](https://github.com/schellingb/UnityCapture) driver (needed for
+  alpha), or [OBS Studio](https://obsproject.com) (provides "OBS Virtual Camera")
 
-`fused` only starts once its sources are on a common scale (after the
-automatic alignment, or after `C`).
+## Install
 
-### Install
-
-Make sure Python 3.12 is installed on your system. If you have python, but a different version, run:
+Make sure Python 3.12 is installed on your system. If you have Python, but a different version, run:
 ```bat
 py install 3.12
 ```
@@ -63,9 +56,14 @@ py -3.12 -m venv .venv
 pip install -r requirements.txt
 ```
 
-**One-time model export.** The YOLO head and 3DDFA_V2 models only exist as
-PyTorch weights, so convert them once. Use a separate venv so PyTorch doesn't
-end up next to `onnxruntime-gpu`:
+`onnxruntime-gpu[cuda,cudnn]` installs the CUDA and cuDNN libraries through
+pip, so you don't need a separate CUDA Toolkit install. On first run, the RVM
+weights (15–100 MB) and the SCRFD face detector are downloaded to
+`%LOCALAPPDATA%\onnx_bridge\models`.
+
+**One-time model export (head tracking).** The YOLO head detector and
+3DDFA_V2 only exist as PyTorch weights, so convert them once. Use a separate
+venv so PyTorch doesn't end up next to `onnxruntime-gpu`:
 
 ```bat
 py -3.12 -m venv .venv-export
@@ -74,135 +72,384 @@ py -3.12 -m venv .venv-export
 ```
 
 This shallow-clones the two source repos with git, converts them, and writes
-the `.onnx` files to `%LOCALAPPDATA%\onnx_bridge\models`. PyTorch weight
-files can run code when loaded, so the script only loads them in PyTorch's
-restricted `weights_only` mode, against a list of known model classes. The
-SCRFD models download automatically on first use.
+the `.onnx` files to the same model folder. PyTorch weight files can run code
+when loaded, so the script only loads them in PyTorch's restricted
+`weights_only` mode, against a list of known model classes. Without this step
+the bridge still runs, averaging SCRFD only and with no fallback for a
+turned-away face; it tells you so in the log and in TouchDesigner.
 
-### Run
+## Try it without TouchDesigner
 
 ```bat
-python -m onnx_bridge.headtest --list-cameras
-python -m onnx_bridge.headtest --camera "YoloCam S3" --mode 1920x1080@60
-python -m onnx_bridge.headtest --source D:\clips\corridor_marks.mov
-python -m onnx_bridge.headtest --series yolo_m_crop,scrfd10g_crop,tddfa --source clip.mov
+python -m onnx_bridge --list-cameras
+python -m onnx_bridge --camera "YoloCam S3" --mode 1920x1080@30 --preview
 ```
 
-With `--source`, every frame of the file is processed, as fast as the models
-allow. On a live camera, frames that arrive while the models are still busy
-are skipped. For a fair comparison, record in TouchDesigner (ProRes or
-high-bitrate H.264, not HAP) and analyse the recording.
+`--preview` opens a window showing camera | alpha | composite, with the
+tracked head marked on the camera view. Press `q` to quit. If the log says
+`... on cpu`, the GPU isn't being used (see Troubleshooting). The log line
+every 5 s shows matting and head-tracking times.
 
-The preview shows the camera with each series' box (thin rectangles are the
-crop regions), a live table, and a scrolling plot of distance per series.
+## TouchDesigner setup
 
-| Key | Action |
-|---|---|
-| `N` / `C` / `F` | Record a calibration point while standing at the near / mid / far distance (`--calib-near 0.9`, `--calib-distance 1.5`, `--calib-far 2.4` m). Saved for later runs |
-| `X` | Clear the calibration |
-| `[` / `]` | Tilt −/+ 0.5° (start value `--tilt`, default 15) |
-| `space` | Pause |
-| `1`–`8` | Show/hide a series |
-| `R` | Reset tracking and the plot |
-| `Q` / `Esc` | Quit (prints a whole-run summary) |
+1. Create a **Text DAT**, paste in the contents of
+   [`td/create_onnx_bridge_comp.py`](td/create_onnx_bridge_comp.py), then
+   right-click it and choose **Run Script**. This builds an `onnx_bridge` component next to it.
+2. On the component's **Bridge** page:
+   - **Python Exe**: `py` (the default, the Windows Python launcher) works if you
+     installed the requirements into your normal Python. If you used a venv, give
+     the full path instead: `C:\path\to\touchdesigner-ONNX-bridge\.venv\Scripts\python.exe`.
+     Plain `python` often points at the Microsoft Store shortcut and fails.
+   - **Working Dir**: `C:\path\to\touchdesigner-ONNX-bridge`
+   - Press **Start Bridge** (or turn on **Start With Project**).
+3. Choose your camera under **Camera › Device**.
+4. The component has two outputs: `out1` (TOP) is the RGBA image, and
+   `head_out` (CHOP) has the head channels (see [Head tracking](#head-tracking)).
+5. Right-click the component and choose **Save Component .tox** to reuse it.
 
-#### Calibration and what "distance" means
+You can also run the bridge yourself from a terminal. The component finds it
+through OSC whether or not it launched it.
+
+### Parameters
+
+| Page | Parameter | What it does |
+|---|---|---|
+| Bridge | Status / Message / Alive | Connection and camera state; **Alive** turns off if heartbeats stop for 2 s |
+| Bridge | Camera FPS / Output FPS / Inference ms / Latency ms | Live performance numbers (matting) |
+| Camera | Backend | DirectShow (default, best for camera controls) or Media Foundation |
+| Camera | Device | Camera menu. Stores a stable ID, not an index (see below) |
+| Camera | Mode / Pixel Format | e.g. `1920x1080@60`, `YUY2`. Use uncompressed formats (YUY2/NV12) for clean edges |
+| Camera | Property / Value / Set | UVC controls (exposure, gain, focus, white balance…). Values depend on the driver |
+| Camera | Driver Settings Dialog | Opens the camera driver's own settings window (DirectShow only) |
+| Matting | Model / Precision | MobileNetV3 (fast) or ResNet50 (better edges); FP16 recommended |
+| Matting | Downsample Ratio | See *Tuning* |
+| Matting | Reset Temporal State | Clears RVM's memory of previous frames if it gets stuck on something wrong |
+| Outputs | Spout RGB | Camera image, or RVM's predicted foreground (removes background colour spill on edges) |
+| Outputs | Flip / Premultiply | Spout image options |
+| Outputs | Virtual Webcam / Image / Colour | Optional webcam output: raw, composited over a colour, or with alpha |
+| Head | Head Tracking | On/off |
+| Head | Head Data Port | Where the head data is sent (default 7402); the component's OSC In CHOP listens here |
+| Head | Camera Tilt / Height / Horizontal FOV | Camera geometry for the wall coordinates (see below) |
+| Head | Median Frames | Running median that removes one-frame spikes (default 5, 2 frames of delay; 1 = off) |
+| Head | YOLO Fallback | Keep tracking from the head box while the face is turned away |
+| Head | Matte Check | Drop a detection if last frame's matte says nobody is there (off by default) |
+| Head | Calibration Near / Mid / Far, Record … Point | Two-point distance calibration (see below) |
+| Head | Head Status / Calibration / Head FPS / Head ms | Read-only state |
+
+## Head tracking
+
+### How it works
+
+```
+SCRFD face box (full frame) ─┐
+SCRFD face box (crop) ───────┼─► average of distances ─┐
+3DDFA_V2 face scale ─────────┘                         ├─► 5-frame median ─► z + wall coordinates
+YOLO head box (while no face is visible) ──────────────┘
+```
+
+- **Distance from apparent size.** Each model's face or head size in pixels
+  becomes a distance through its own calibration. The three face models make
+  mostly independent errors, so their average (geometric mean) is steadier
+  than any of them. In tests it reached about 0.3% of distance per frame,
+  roughly 8 mm at 3 m, before any filtering.
+- **Turned away:** the YOLO head detector takes over. Its distance is scaled by
+  the face/head ratio learned while both were visible, so Z continues without
+  a jump. It's anchored to the face while one is visible, so a chair back or
+  poster can't take over. Pose (yaw/pitch/roll) isn't available in this mode.
+- **Spikes:** a running median (default 5 frames, 2 frames of delay) removes
+  one-frame jumps. After a gap, nothing is reported until the median has a
+  majority, so a single false detection never gets out. **There is no other
+  filtering:** smooth the channels in TouchDesigner (Lag, Filter, OneEuro), where
+  it's easier to tune.
+- **Own thread:** head tracking reads the newest camera frame by itself, so it
+  never delays the matte. At 30 fps it has a 33 ms budget; in the head test
+  the four models took about 26 ms together on an RTX 3090 Ti (sharing the GPU
+  with RVM may add to that).
+
+### Calibration
 
 A face's size in the image depends on its **depth along the camera's axis**.
-That's the `z` the tool reports. With the camera level, depth is exactly the
-horizontal distance from the lens plane (the wall) to the face, whatever the
-person's height. So:
+That's `z`. With the camera level, depth is exactly the horizontal distance
+from the lens plane (the wall) to the face, whatever the person's height.
 
-1. **Calibrate with the camera level.** Stand with your face at the near mark
-   and press `N`, then at the far mark and press `F`, measuring along the floor
-   from the wall to your face. `C` (mid) adds a third point if you like.
-2. Each series fits **size = K / z + b**. The `b` term is the part of a box that
-   doesn't scale with distance (padding, hair), which is why single-point
-   calibration made the models disagree by a few percent at other distances.
-   With one point, b = 0. If the points don't fit (recorded without moving, or
-   the wrong target), the tool logs a warning and falls back to one point.
-3. **Mount the camera at its real angle** and set `--tilt` (degrees down) and
-   `--cam-height` (lens height above the floor, metres). The calibration
-   doesn't change. Wall coordinates come from depth + pixel position + tilt:
-   - `wall_x`: metres to the camera's right
-   - `wall_height`: head height above the floor
-   - `wall_out`: horizontal distance out from the wall, which is what the
-     frustum and the door trigger want
+1. **Mount or hold the camera level.** Put tape marks on the floor at the
+   **Calibration Near** and **Far** distances, measured from the wall (lens) to
+   your face (defaults 0.9 m and 2.4 m).
+2. Stand with your face over the near mark, facing the camera, for a couple of
+   seconds, then press **Record Near Point**. Do the same at the far mark with
+   **Record Far Point**. **Mid** is an optional third point.
+3. Each model fits **size = K / z + b**. The `b` term covers box padding that
+   doesn't scale with distance, so the models agree at every distance, not
+   just at the calibration point. If the two points don't fit (e.g. you didn't
+   move), the bridge warns and uses one point.
+4. **Then set the real camera geometry:** Camera Tilt (degrees down from
+   level), Camera Height (lens above the floor, m) and Horizontal FOV. You
+   don't need to recalibrate after changing these. A wrong tilt shows up as
+   `head/wall_height` changing as you walk toward the wall; adjust the tilt
+   until it stays steady.
 
-   They also use the focal length from `--hfov` (horizontal field of view,
-   default 78°), so set that to the camera's real value. A wrong tilt shows up
-   as `wall_height` changing when you walk toward the wall; adjust with `[`/`]`
-   until it doesn't.
+Until you calibrate, the models are scaled to agree with each other and
+distances are rough guesses (Calibration shows "aligned, not calibrated").
+The calibration is saved to `head_calibration.json` next to the config file.
+**Clear Calibration** starts over.
 
-**Table columns:** `noise` is frame-to-frame jitter in cm (a robust estimate
-that ignores slow real movement). `rel` is noise as a percentage of distance,
-which is the fairest single number for comparing series. `spk` counts jumps
-larger than 6× the noise (the occasional big jumps a OneEuro filter lets
-through). `det%` is the detection rate, and `ms` is model time.
+### Head data (OSC In CHOP channels)
 
-### Analyse a run
-
-```bat
-python tools\analyze_headtest.py headtest_runs\20261214_101500_corridor_marks.csv
-```
-
-The analyzer compares **every** size metric in the CSV, not just the one
-shown live: box width, height and √(w·h), SCRFD eye distance (`iod`), the
-spread of the 5 keypoints (`kps`), and 3DDFA scale. For each one it reports:
-
-- **jit%**: frame-to-frame jitter as a % of distance.
-- **own%**: the part of the jitter that is the model's own noise, as opposed
-  to real head movement, which every model sees. It's found by comparing
-  models with each other: movement cancels in the difference between two
-  models and their noise doesn't. This is the part averaging can reduce.
-- **drift%**: slow error. It's how far the metric wanders from the consensus
-  of all series over half a second or more, e.g. because of head pose, hair
-  or a cap. Filters can't remove it.
-- **What if we averaged them?**: the same numbers for averages of 2 and 3
-  series, computed from the recording you already have. Use it to choose
-  `--fuse`.
-- **Still segments**: their spread, and each segment's mean distance, to check
-  against tape marks.
-
-It writes `_summary.txt` and `_plot.png` next to the CSV.
-
-### OSC to TouchDesigner
-
-The tool sends to `127.0.0.1:7402` (`--osc host:port`, `--no-osc`). Each value
-has its own address, so an **OSC In CHOP** on port 7402 gets one channel per
-value:
+Sent to the Head Data Port (default 7402) every processed frame. TouchDesigner's
+OSC In CHOP names each channel after its address (e.g. `head/wall_out`).
+`valid` and `source` arrive every frame. The other values arrive only while
+`valid` is 1, so the channels hold their last value while nobody is there.
 
 | Address | Value |
 |---|---|
-| `/headtest/<series>/valid` | 1 when detected this frame |
-| `/headtest/<series>/z` | depth along the camera axis, metres |
-| `/headtest/<series>/wall_x`, `/wall_height`, `/wall_out` | wall coordinates, metres (see Calibration) |
-| `/headtest/<series>/u`, `/v` | head centre, 0–1 (v = 0 at the bottom) |
-| `/headtest/<series>/size` | size metric, pixels |
-| `/headtest/tddfa/yaw`, `/pitch`, `/roll` | degrees |
-| `/headtest/fused_med/wall_out` etc. | the averaged, de-spiked result: the one to drive things with |
+| `/head/valid` | 1 while a head is tracked |
+| `/head/source` | 1 = face models, 2 = YOLO head fallback, 0 = none |
+| `/head/wall_out` | **horizontal distance out from the wall**, metres: drives the frustum and presence |
+| `/head/wall_x` | metres to the camera's right (the viewer's left when facing the wall) |
+| `/head/wall_height` | head height above the floor, metres |
+| `/head/z` | depth along the camera axis, metres (after the median) |
+| `/head/z_raw` | same, before the median |
+| `/head/u`, `/head/v` | head position in the image, 0–1 (v = 0 at the bottom) |
+| `/head/yaw`, `/head/pitch`, `/head/roll` | degrees (face models only) |
+| `/head/models` | how many face models agreed this frame (1–3) |
 
-That lets you test filters (Lag, Filter, your OneEuro) on each series inside TD.
+For door-style triggers, use separate on and off distances (hysteresis)
+rather than a single threshold.
+
+## Camera selection that survives reordering
+
+Windows renumbers cameras when devices are plugged, unplugged or woken up, so
+the bridge never stores an index. It stores the camera's **device path**,
+**USB VID/PID** and **name**, and matches them against the current device list
+every time it opens a camera:
+
+1. **Exact device path:** same camera on the same USB port. This also tells
+   two identical cameras apart.
+2. **Same VID/PID:** same camera model, moved to a different port.
+3. **Same name.**
+
+If the camera disappears, the bridge reports `lost`, keeps retrying with
+increasing intervals, and reconnects on its own when the camera comes back.
+The last working choice is saved in the config file, so it reconnects after a
+reboot too.
+
+## Tuning
+
+**Downsample ratio.** RVM finds the person at reduced resolution, then refines
+the edges at full resolution. The RVM authors suggest choosing a ratio so the
+reduced image is roughly 256–512 px:
+
+| Input | Portrait / upper body | Full body |
+|---|---|---|
+| 1280×720 | 0.375 | 0.6 |
+| 1920×1080 | 0.25 | 0.4 |
+| 3840×2160 | 0.125 | 0.2 |
+
+Other tips:
+- **ResNet50** gives noticeably better hair and fine edges and is still fast on a modern RTX card.
+- **1080p60 usually beats 4K30** for live work: RVM works at reduced resolution internally anyway, and 60 fps makes the jump between frames smaller.
+- Lock exposure, gain, white balance and focus. Automatic adjustments make the edges crawl, and autofocus "breathing" changes the apparent head size.
+- **TensorRT** (optional, faster): add `"TensorrtExecutionProvider"` to the front of `model.providers` in the config file. The first run builds an engine for your GPU, which can take several minutes. Engines are cached afterwards.
+
+## Virtual webcam
+
+Turn it on with **Outputs › Virtual Webcam** or `--vcam`. Choose the image with
+**Virtual Webcam Image** or `--vcam-mode`:
+
+| Mode | What apps receive | Driver needed |
+|---|---|---|
+| **Raw** | The untouched camera image. Since the bridge owns the camera, this is how other apps can still use it | OBS Virtual Camera or Unity Capture |
+| **Matted** | The person composited over **Colour** | OBS Virtual Camera or Unity Capture |
+| **Alpha** | The person with a real alpha channel, *if* the receiving app selects the 32-bit format (see limitations below) | Unity Capture only |
+
+**Alpha mode** works the way some commercial virtual cameras deliver
+transparency: the [Unity Capture](https://github.com/schellingb/UnityCapture)
+driver offers its frames to Windows apps as 32-bit ARGB. Apps that ask for that
+format (TouchDesigner's Video Device In TOP, OBS with *Video Format: ARGB*) get
+the alpha; apps that don't (Zoom, browsers) just see the camera image. OBS's own
+virtual camera only outputs YUV, so it can't carry alpha.
+
+To install Unity Capture, download the repository, put its `Install` folder
+somewhere permanent (the driver is registered from that location), and run
+`Install.bat`. If registering fails, right-click it and choose *Run as
+administrator*. With no backend configured, the bridge uses Unity Capture when it's installed
+and falls back to OBS's camera otherwise. Unity Capture is also the faster
+choice: it accepts RGBA, so every mode is sent as an image the GPU has already
+built. Set `virtualcam.backend` to `"obs"` in the config file to force OBS.
+
+The virtual webcam always sends straight (non-premultiplied) alpha.
+
+### Known limitations of the stock Unity Capture driver
+
+- **Alpha doesn't reach TouchDesigner.** Unity Capture offers every resolution
+  twice: first as 24-bit RGB (no alpha), then as 32-bit ARGB. The Video Device
+  In TOP's *Signal Format* menu lists each resolution only once and picks the
+  24-bit version, with no way to select the ARGB one. The bridge does send
+  alpha to the driver; it's lost when TouchDesigner chooses the format. Apps
+  that let you choose the format explicitly (OBS: *Video Format: ARGB*) can
+  receive it. **Use Spout for alpha in TouchDesigner.**
+- **Advertised as 30 fps.** The driver lists every mode at 30 Hz, so apps that
+  take the listed rate (TouchDesigner included) receive 30 fps even though the
+  bridge sends 60.
+
+Both are driver behaviours, not bridge settings. See [Roadmap](#roadmap).
+
+Spout is still the better route into TouchDesigner: it hands over a GPU texture
+directly, while a virtual webcam goes through shared memory and DirectShow.
+
+## OSC reference
+
+The bridge listens on port **7400** and sends control messages to **7401**,
+and head data to **7402** (all on 127.0.0.1; change with `--osc-port` /
+`--td-port` / `--head-port` or the config file).
+
+**To the bridge**
+
+| Address | Arguments |
+|---|---|
+| `/bridge/ping` | Replies with `/bridge/hello` and the full current state |
+| `/bridge/devices/refresh` | Re-sends `/bridge/devices` |
+| `/bridge/camera/select` | `id` (from `/bridge/devices`; `""` = first camera) |
+| `/bridge/camera/backend` | `dshow` \| `msmf` |
+| `/bridge/camera/mode` | `w h fps [fourcc]`, or a single string such as `"1920x1080@60"` |
+| `/bridge/camera/fourcc` | `YUY2` \| `NV12` \| `MJPG` |
+| `/bridge/camera/prop` | `name value` (names listed in `/bridge/propnames`) |
+| `/bridge/camera/dialog`, `/bridge/camera/reopen` | none |
+| `/bridge/matting/enable` | `0/1` |
+| `/bridge/matting/model` | `mobilenetv3\|resnet50 [fp16\|fp32]` |
+| `/bridge/matting/downsample` | `float` |
+| `/bridge/matting/reset` | none |
+| `/bridge/spout/enable`, `/bridge/spout/invert`, `/bridge/spout/premultiply` | `0/1` |
+| `/bridge/spout/name` | `string` |
+| `/bridge/spout/source` | `camera` \| `foreground` |
+| `/bridge/vcam/enable` | `0/1` |
+| `/bridge/vcam/mode` | `raw` \| `matted` \| `alpha` |
+| `/bridge/vcam/color` | `r g b` (0–1 or 0–255) |
+| `/bridge/head/enable`, `/bridge/head/fallback`, `/bridge/head/matte_check` | `0/1` |
+| `/bridge/head/tilt`, `/bridge/head/height`, `/bridge/head/hfov` | `float` (degrees / metres / degrees) |
+| `/bridge/head/median` | `int` frames (1 = off) |
+| `/bridge/head/calib_distance` | `near\|mid\|far metres` |
+| `/bridge/head/calibrate` | `near\|mid\|far`: record a point now |
+| `/bridge/head/calib_clear`, `/bridge/head/reset` | none |
+| `/bridge/head/data_port` | `int` |
+| `/bridge/save` | Writes current settings to the config file |
+| `/bridge/quit` | Exits the bridge |
+
+Settings the bridge already has are ignored, so a controller can safely re-send
+everything whenever it reconnects. The TouchDesigner component does exactly that.
+
+**From the bridge** (control port)
+
+| Address | Arguments |
+|---|---|
+| `/bridge/hello` | `version` |
+| `/bridge/heartbeat` | `counter` (every 0.5 s) |
+| `/bridge/status` | `state message`, state = `connecting` \| `live` \| `lost` \| `error` \| `stopped` |
+| `/bridge/devices` | `id1 label1 id2 label2 …` |
+| `/bridge/camera` | `id label width height fps fourcc` (what was actually opened) |
+| `/bridge/props` | `name1 value1 name2 value2 …` |
+| `/bridge/modes`, `/bridge/fourccs`, `/bridge/propnames` | lists for menus |
+| `/bridge/model` | `variant precision device providers downsample filename` |
+| `/bridge/outputs` | `spout_on spout_name vcam_on vcam_device` |
+| `/bridge/stats` | `camera_fps output_fps inference_ms latency_ms` |
+| `/bridge/head/status` | `state message`, state = `off` \| `loading` \| `running` \| `error` |
+| `/bridge/head/calib` | calibration summary, e.g. `near@0.90,far@2.40 (2-point)` |
+| `/bridge/head/stats` | `fps ms` |
+| `/bridge/error` | `message` |
+| `/bridge/saved` | `path` |
+
+The head data itself goes to the data port: see [Head data](#head-data-osc-in-chop-channels).
+
+## Configuration file
+
+Default location: `%APPDATA%\onnx_bridge\config.json` (override with
+`--config`). It's created by `--save` or the **Save Bridge Config** pulse.
+Unknown keys are ignored, so it's safe to edit by hand. Run
+`python -m onnx_bridge --help` for the command-line options. The `head` section
+also has `fuse` (which face models to average, default
+`["scrfd", "scrfd_crop", "tddfa"]`), read at startup.
+
+## Troubleshooting
+
+- **Log says `on cpu`:** check that `onnxruntime-gpu` (not plain
+  `onnxruntime`) is installed. Having both installed conflicts: `pip uninstall
+  onnxruntime onnxruntime-gpu`, then reinstall `onnxruntime-gpu[cuda,cudnn]`.
+  Also update your NVIDIA driver.
+- **Image is upside down in TouchDesigner:** turn on **Flip Spout Vertically**.
+- **`could not open … (in use by another app?)`:** only one program can use a
+  webcam at a time. Close the camera's own app, OBS, browser tabs, any Video
+  Device In TOP using it, or the head distance test.
+- **`opened but sent no frames (mode not supported?)`:** the camera doesn't
+  support that resolution, frame rate and format combination. Try MJPG or a
+  lower mode. **Active Camera** shows what was actually negotiated.
+- **Camera properties do nothing:** some drivers ignore some controls through
+  OpenCV. Use **Driver Settings Dialog**, or the camera maker's app. Many
+  cameras store those settings in the camera itself.
+- **Edges flicker or stick to the wrong object:** press **Reset Temporal State**,
+  try ResNet50, and adjust the downsample ratio.
+- **Head tracking says a model is "not available":** run the one-time model
+  export (see Install).
+- **Matting got slower with head tracking on:** both share the GPU. Compare the
+  log line with **Head Tracking** off. Lowering the camera to 30 fps gives each
+  more time.
+
+## Head distance test
+
+[docs/headtest.md](docs/headtest.md) describes the bench for comparing head and
+face models side by side, with live jitter numbers, CSV logs and an analyzer.
+Run it instead of the bridge: `python -m onnx_bridge.headtest`.
 
 ## Models and licences
 
 This repo is GPL-3.0. The models are not included in it.
 
-| Model | Source | Licence notes |
-|---|---|---|
-| SCRFD | [InsightFace](https://github.com/deepinsight/insightface) release packs `buffalo_sc` / `buffalo_l` | Code MIT; pretrained models are for **non-commercial research** only |
-| YOLOv8 head | [Abcfsa/YOLOv8_head_detector](https://github.com/Abcfsa/YOLOv8_head_detector) | No licence file. Converted on your machine, not redistributed. Ultralytics (AGPL-3.0) is only used by the export script |
-| 3DDFA_V2 | [cleardusk/3DDFA_V2](https://github.com/cleardusk/3DDFA_V2) | MIT |
+| Model | Used for | Source | Licence notes |
+|---|---|---|---|
+| RVM | Matting | [PeterL1n/RobustVideoMatting](https://github.com/PeterL1n/RobustVideoMatting) releases | GPL-3.0 |
+| SCRFD | Face boxes | [InsightFace](https://github.com/deepinsight/insightface) release packs `buffalo_sc` / `buffalo_l` | Code MIT; pretrained models are for **non-commercial research** only |
+| YOLOv8 head | Turned-away fallback | [Abcfsa/YOLOv8_head_detector](https://github.com/Abcfsa/YOLOv8_head_detector) | No licence file. Converted on your machine, not redistributed. Ultralytics (AGPL-3.0) is only used by the export script |
+| 3DDFA_V2 | Face scale and pose | [cleardusk/3DDFA_V2](https://github.com/cleardusk/3DDFA_V2) | MIT |
 
-Check these before using any of them in paid work. The test exists to see
-which approach is worth pursuing, not to ship these exact weights.
+Check the head-tracking models' terms before using them in paid work.
+
+## Roadmap
+
+Possible future work. Nothing here is scheduled.
+
+- **Forked virtual camera driver.** A lightly modified build of Unity Capture
+  (its filter is MIT-licensed) that lists the 32-bit ARGB modes first and
+  advertises 60 fps, installed under its own name. This would let
+  TouchDesigner and other apps that take the first matching mode receive alpha
+  at full frame rate over an ordinary webcam input. The driver has to be
+  compiled with Visual Studio, so the plan is a GitHub Actions workflow that
+  builds the DLLs from source, so users don't have to trust a prebuilt binary.
+- **NDI output** for running the bridge on a separate machine from the show
+  computer.
+- **macOS support** via Syphon and CoreML.
+- **Head tracking:** lens-distortion correction, a measured focal length, and
+  optical-flow scale for even steadier Z.
 
 ## Development
 
 ```bat
-pip install -e .[dev]
+pip install -e .[dev,vcam]
 pytest
 ```
 
-The tests cover geometry, box decoding, crop mapping and the noise
-statistics. They need no model files.
+The tests download the small MobileNetV3 model once and check that the
+bridge's GPU-friendly wrapped model gives the same output as the official one.
+The head tests need no model files. The TouchDesigner script is generated from
+`td/src/`. After editing those files, run `python tools/build_td_setup.py`.
+
+## License and credits
+
+GPL-3.0, matching Robust Video Matting. See [LICENSE](LICENSE).
+
+The RVM model and weights are by Shanchuan Lin, Linjie Yang, Imran Saleemi and
+Soumyadip Sengupta. They are downloaded at runtime from the official RVM releases:
+
+> Lin et al., *Robust High-Resolution Video Matting with Temporal Guidance*, WACV 2022.
+
+SCRFD: Guo et al., *Sample and Computation Redistribution for Efficient Face
+Detection*, 2021. 3DDFA_V2: Guo et al., *Towards Fast, Accurate and Stable 3D
+Dense Face Alignment*, ECCV 2020.

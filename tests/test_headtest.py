@@ -4,10 +4,10 @@ import math
 import numpy as np
 import pytest
 
-from onnx_bridge.headtest.detectors import (Detection, YoloHead, iou, letterbox, matrix_to_angles, nms,
+from onnx_bridge.head.detectors import (Detection, YoloHead, iou, letterbox, matrix_to_angles, nms,
                                             roi_from_face_box)
-from onnx_bridge.headtest.series import DetectorSeries, crop_roi, pick_target
-from onnx_bridge.headtest.stats import Calibration, focal_px, robust_noise, spike_count
+from onnx_bridge.head.series import DetectorSeries, crop_roi, pick_target
+from onnx_bridge.head.stats import Calibration, focal_px, robust_noise, spike_count
 
 
 def test_letterbox_maps_back():
@@ -89,7 +89,7 @@ def test_pick_target_anchored_to_a_face_ignores_the_bigger_chair():
 
 def test_dependency_order_runs_sources_first():
     from types import SimpleNamespace as NS
-    from onnx_bridge.headtest.app import _dependency_order
+    from onnx_bridge.head.series import dependency_order as _dependency_order
     a = NS(name="yolo_n", anchor="scrfd_crop")
     b = NS(name="scrfd_crop")
     c = NS(name="fused", sources=["scrfd_crop", "yolo_n"])
@@ -97,7 +97,7 @@ def test_dependency_order_runs_sources_first():
 
 
 def test_fused_series_geometric_mean_of_valid_sources():
-    from onnx_bridge.headtest.series import FusedSeries, Measurement
+    from onnx_bridge.head.series import FusedSeries, Measurement
     f = FusedSeries("fused", ["a", "b", "c"])
     res = {"a": Measurement(valid=True, x=10, y=20, z=1.0), "b": Measurement(valid=True, x=30, y=40, z=4.0),
            "c": Measurement(valid=False)}
@@ -114,13 +114,13 @@ def test_detector_series_metrics_with_keypoints():
             kps = np.array([[100, 100], [140, 100], [120, 120], [105, 140], [135, 140]], np.float32)
             return [Detection(np.array([80, 70, 160, 170], np.float32), 0.9, kps=kps)]
 
-    from onnx_bridge.headtest import detectors
+    from onnx_bridge.head import detectors
     s = DetectorSeries.__new__(DetectorSeries)
     s.metric_names = ["w", "h", "wh", "iod", "kps"]
     s.name, s.primary, s.kind = "scrfd", "iod", "face"
     s.detector, s.crop, s.crop_mult, s.crop_min = FakeScrfd(), False, 3.0, 320
     s.full_every, s.max_jump, s._frames_since_full, s._roi, s.anchor = 15, 1.8, 0, None, None
-    from onnx_bridge.headtest.series import Measurement
+    from onnx_bridge.head.series import Measurement
     s.last = Measurement()
     m = s.update(np.zeros((480, 640, 3), np.uint8), {})
     assert m.valid
@@ -205,7 +205,7 @@ def test_two_point_calibration_removes_box_padding(tmp_path):
 
 
 def test_wall_coords_tilt_and_height():
-    from onnx_bridge.headtest.stats import wall_coords
+    from onnx_bridge.head.stats import wall_coords
     # level camera: depth is the distance out from the wall; image centre is lens height
     x, h, out = wall_coords(960, 540, 2.0, 1920, 1080, 1000, 0.0, 2.13)
     assert (x, h, out) == pytest.approx((0, 2.13, 2.0))
@@ -218,7 +218,7 @@ def test_wall_coords_tilt_and_height():
 
 
 def test_median_series_removes_a_one_frame_spike():
-    from onnx_bridge.headtest.series import MedianSeries, Measurement
+    from onnx_bridge.head.series import MedianSeries, Measurement
     med = MedianSeries("fused_med", "fused", 5)
     out = []
     for z in [2.0, 2.0, 2.0, 3.5, 2.0, 2.0]:

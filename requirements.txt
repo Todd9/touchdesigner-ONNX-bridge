@@ -1,8 +1,12 @@
 # Same as pyproject.toml, for `pip install -r requirements.txt`
 numpy
 opencv-python
+onnx
 onnxruntime-gpu[cuda,cudnn]
 python-osc
 cv2-enumerate-cameras
+SpoutGL; sys_platform == 'win32'
+# Optional: virtual webcam output
+pyvirtualcam
 # Plots in tools/analyze_headtest.py
 matplotlib

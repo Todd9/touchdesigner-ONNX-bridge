@@ -4,28 +4,35 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "touchdesigner-onnx-bridge"
-version = "0.0.1"
-description = "Run ONNX models on a webcam feed and send the results to TouchDesigner"
+version = "0.2.0"
+description = "Webcam -> ONNX models (RVM matting, head tracking) -> TouchDesigner over Spout and OSC"
 readme = "README.md"
 license = "GPL-3.0-only"
 requires-python = ">=3.10"
 dependencies = [
     "numpy",
     "opencv-python",
+    "onnx",
     "onnxruntime-gpu[cuda,cudnn]",
     "python-osc",
     "cv2-enumerate-cameras",
+    "SpoutGL; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
+# Virtual webcam output
+vcam = ["pyvirtualcam"]
 # One-time model export (tools/export_models.py); brings PyTorch.
 export = ["ultralytics"]
 # Plots in tools/analyze_headtest.py
 analyze = ["matplotlib"]
 dev = ["pytest"]
 
+[project.scripts]
+onnx-bridge = "onnx_bridge.__main__:main"
+
 [tool.setuptools]
-packages = ["onnx_bridge", "onnx_bridge.headtest"]
+packages = ["onnx_bridge", "onnx_bridge.head", "onnx_bridge.headtest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

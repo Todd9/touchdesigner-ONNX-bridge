@@ -19,8 +19,8 @@ import numpy as np
 
 from ..capture import LIVE, CaptureThread
 from ..config import CameraConfig
-from .series import REAL_SIZE, FusedSeries, MedianSeries, Measurement, Series
-from .stats import Calibration, Rolling, focal_px, robust_noise, spike_count, wall_coords
+from ..head.series import REAL_SIZE, FusedSeries, MedianSeries, Measurement, Series, dependency_order
+from ..head.stats import Calibration, Rolling, focal_px, robust_noise, spike_count, wall_coords
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ class HeadTest:
                  csv_path: Optional[Path] = None, osc_target: Optional[tuple] = None, preview: bool = True,
                  history: int = 600, stats_window: int = 60):
         self.series = series
-        self.order = _dependency_order(series)  # display order stays as given
+        self.order = dependency_order(series)  # display order stays as given
         self.camera = camera
         self.source = source
         self.hfov = hfov
@@ -459,24 +459,6 @@ class HeadTest:
 def _derived(s: Series) -> bool:
     """Series computed from other series' distances (no size of their own to calibrate)."""
     return isinstance(s, (FusedSeries, MedianSeries))
-
-
-def _dependency_order(series: List[Series]) -> List[Series]:
-    """Run each series after the ones it reads from (anchor face, 3DDFA source, fused sources)."""
-    names = {s.name for s in series}
-
-    def deps(s):
-        d = [getattr(s, "anchor", None), getattr(s, "source", None)] + list(getattr(s, "sources", []))
-        return {x for x in d if x and x in names}
-
-    done, out, pending = set(), [], list(series)
-    while pending:
-        ready = [s for s in pending if deps(s) <= done] or pending[:1]  # (cycle: just go)
-        for s in ready:
-            out.append(s)
-            done.add(s.name)
-            pending.remove(s)
-    return out
 
 
 def _f(v: float) -> str:
