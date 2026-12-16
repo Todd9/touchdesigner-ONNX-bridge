@@ -7,6 +7,7 @@
 # ignores settings that haven't changed, so this never interrupts the feed.
 # Incoming messages only update status fields and menus.
 
+import os
 import shlex
 import subprocess
 import time
@@ -42,8 +43,8 @@ def start(comp):
     if proc is not None and proc.poll() is None:
         set_status(comp, 'running', 'bridge already running (pid {})'.format(proc.pid))
         return
-    exe = comp.par.Pythonexe.eval() or 'py'
-    workdir = comp.par.Workingdir.eval() or None
+    exe = _resolve(comp.par.Pythonexe.eval()) or 'py'
+    workdir = _resolve(comp.par.Workingdir.eval()) or None
     cmd = [exe, '-m', 'onnx_bridge',
            '--osc-port', str(int(comp.par.Oscport.eval())),
            '--td-port', str(int(comp.par.Tdport.eval())),
@@ -61,6 +62,16 @@ def start(comp):
         set_status(comp, 'starting', ' '.join(cmd))
     except Exception as e:
         set_status(comp, 'error', 'could not start bridge: {}'.format(e))
+
+
+def _resolve(path):
+    """Relative paths are taken relative to the .toe's folder. A bare command
+    such as 'py' (no folder in it) is left for Windows to find on PATH."""
+    if not path:
+        return path
+    if os.path.isabs(path) or ('/' not in path and '\\' not in path):
+        return path
+    return os.path.normpath(os.path.join(project.folder, path))
 
 
 def stop(comp):
@@ -184,6 +195,8 @@ def on_pulse(comp, par):
         send(comp, '/bridge/head/calibrate', label)
     elif n == 'Clearcalib':
         send(comp, '/bridge/head/calib_clear')
+    elif n == 'Opengithub':
+        ui.viewFile(comp.par.Repourl.eval())
     elif n == 'Resethead':
         send(comp, '/bridge/head/reset')
 

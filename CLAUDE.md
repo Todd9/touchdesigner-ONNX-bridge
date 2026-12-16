@@ -136,6 +136,13 @@ camera. Uses `cv2_enumerate_cameras`. DirectShow is the default backend
 - **After editing `td/src/`, run `python tools/build_td_setup.py`.** CI fails if
   the generated file is stale. Users must re-run the builder in TD (it replaces
   the component, so Python Exe and Working Dir have to be set again).
+- Component defaults (user's request): Python Exe `../.venv/Scripts/python.exe`,
+  Working Dir `../`, resolved against `project.folder` by
+  `bridge_logic._resolve` (Windows resolves a relative exe against TD's own
+  cwd otherwise); a bare command like `py` is left alone. **About** page:
+  Open GitHub Page (`ui.viewFile(url)`). The Matte Check label says "adds one
+  frame delay" at the user's wording; strictly it uses the previous frame's
+  matte and doesn't delay the output.
 - The TD code was written without TD available. The parameter-name guesses are
   wrapped in `setp()`. It has been confirmed working in TD 2025.32460.
 

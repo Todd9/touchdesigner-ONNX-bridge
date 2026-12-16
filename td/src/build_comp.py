@@ -4,8 +4,10 @@
 #   1. In TouchDesigner, create a Text DAT and paste this whole file into it
 #      (or point the DAT's File parameter at it).
 #   2. Right-click the DAT > Run Script.
-#   3. Set "Working Dir" on the new component's Bridge page to the folder you
-#      cloned the repo into, then press Start.
+#   3. Check "Python Exe" and "Working Dir" on the new component's Bridge page.
+#      The defaults (../.venv/Scripts/python.exe and ../) are relative to the
+#      .toe's folder and fit a project saved one folder inside the repo. Then
+#      press Start Bridge.
 #   4. Right-click the component > Save Component .tox... to keep a copy.
 #
 # Running it again replaces an existing 'onnx_bridge' in the same network.
@@ -13,6 +15,7 @@
 FILES = {}  # filled in by tools/build_td_setup.py
 
 COMP_NAME = 'onnx_bridge'
+REPO_URL = 'https://github.com/Todd9/touchdesigner-ONNX-bridge'
 DEFAULT_MODES = ['640x480@30', '1280x720@30', '1280x720@60', '1920x1080@30',
                  '1920x1080@60', '2560x1440@30', '3840x2160@30']
 PROP_NAMES = ['brightness', 'contrast', 'saturation', 'hue', 'sharpness', 'gamma', 'gain',
@@ -58,8 +61,11 @@ def build():
 
     # ---------------- custom parameters ----------------
     pg = comp.appendCustomPage('Bridge')
-    p = first(pg.appendStr('Pythonexe', label='Python Exe')); p.default = 'py'; p.val = 'py'
-    first(pg.appendFolder('Workingdir', label='Working Dir'))
+    # Relative paths are resolved against the .toe's folder (project.folder),
+    # so a project saved inside the repo (e.g. repo/td/) finds the repo's venv.
+    p = first(pg.appendStr('Pythonexe', label='Python Exe'))
+    p.default = '../.venv/Scripts/python.exe'; p.val = p.default
+    p = first(pg.appendFolder('Workingdir', label='Working Dir')); p.default = '../'; p.val = '../'
     first(pg.appendStr('Extraargs', label='Extra Args'))
     p = first(pg.appendInt('Oscport', label='Bridge OSC Port')); p.default = 7400; p.val = 7400
     p = first(pg.appendInt('Tdport', label='TD OSC Port')); p.default = 7401; p.val = 7401
@@ -136,7 +142,7 @@ def build():
     p = first(pg.appendInt('Headmedian', label='Median Frames (1 = off)'))
     p.min = 1; p.clampMin = True; p.normMin, p.normMax, p.default, p.val = 1, 15, 5, 5
     p = first(pg.appendToggle('Headfallback', label='YOLO Fallback (face turned away)')); p.default = True; p.val = True
-    first(pg.appendToggle('Headmattecheck', label='Matte Check'))
+    first(pg.appendToggle('Headmattecheck', label='Matte Check (adds one frame delay)'))
     for name, label, default in (('Calibnear', 'Calibration Near (m)', 0.9), ('Calibmid', 'Calibration Mid (m)', 1.5),
                                  ('Calibfar', 'Calibration Far (m)', 2.4)):
         p = first(pg.appendFloat(name, label=label))
@@ -150,6 +156,11 @@ def build():
         first(pg.appendStr(name, label=label)).readOnly = True
     for name, label in (('Headfps', 'Head FPS'), ('Headms', 'Head ms')):
         first(pg.appendFloat(name, label=label)).readOnly = True
+
+    pg = comp.appendCustomPage('About')
+    p = first(pg.appendStr('Repourl', label='Repository')); p.default = REPO_URL; p.val = REPO_URL
+    p.readOnly = True
+    first(pg.appendPulse('Opengithub', label='Open GitHub Page'))
 
     # ---------------- internals ----------------
     def text_dat(name, key, x, y):
@@ -210,8 +221,8 @@ def build():
     headout.nodeX, headout.nodeY = 800, -500
     headout.inputConnectors[0].connect(headin)
 
-    comp.par.Workingdir = ''
-    comp.op('bridge_logic').module.set_status(comp, 'idle', 'set Working Dir, then press Start Bridge')
+    comp.op('bridge_logic').module.set_status(
+        comp, 'idle', 'check Python Exe and Working Dir (relative to this .toe), then press Start Bridge')
     debug('onnx_bridge component created at ' + comp.path)
     return comp
 

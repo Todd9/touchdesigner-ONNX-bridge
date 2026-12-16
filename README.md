@@ -95,13 +95,16 @@ every 5 s shows matting and head-tracking times.
 1. Create a **Text DAT**, paste in the contents of
    [`td/create_onnx_bridge_comp.py`](td/create_onnx_bridge_comp.py), then
    right-click it and choose **Run Script**. This builds an `onnx_bridge` component next to it.
-2. On the component's **Bridge** page:
-   - **Python Exe**: `py` (the default, the Windows Python launcher) works if you
-     installed the requirements into your normal Python. If you used a venv, give
-     the full path instead: `C:\path\to\touchdesigner-ONNX-bridge\.venv\Scripts\python.exe`.
-     Plain `python` often points at the Microsoft Store shortcut and fails.
-   - **Working Dir**: `C:\path\to\touchdesigner-ONNX-bridge`
-   - Press **Start Bridge** (or turn on **Start With Project**).
+2. On the component's **Bridge** page, check **Python Exe** and **Working Dir**.
+   Relative paths are resolved from the folder your `.toe` is saved in. The
+   defaults, `../.venv/Scripts/python.exe` and `../`, fit a project saved one
+   folder inside the repo (e.g. `touchdesigner-ONNX-bridge\td\my_project.toe`)
+   with the venv from *Install*. Otherwise give full paths, e.g.
+   `C:\path\to\touchdesigner-ONNX-bridge\.venv\Scripts\python.exe` and
+   `C:\path\to\touchdesigner-ONNX-bridge`. `py` also works if you installed
+   the requirements into your normal Python (plain `python` often points at
+   the Microsoft Store shortcut and fails). Then press **Start Bridge** (or
+   turn on **Start With Project**).
 3. Choose your camera under **Camera › Device**.
 4. The component has two outputs: `out1` (TOP) is the RGBA image, and
    `head_out` (CHOP) has the head channels (see [Head tracking](#head-tracking)).
@@ -133,7 +136,8 @@ through OSC whether or not it launched it.
 | Head | Camera Tilt / Height / Horizontal FOV | Camera geometry for the wall coordinates (see below) |
 | Head | Median Frames | Running median that removes one-frame spikes (default 5, 2 frames of delay; 1 = off) |
 | Head | YOLO Fallback | Keep tracking from the head box while the face is turned away |
-| Head | Matte Check | Drop a detection if last frame's matte says nobody is there (off by default) |
+| Head | Matte Check | Drop a detection if the matte says nobody is there. Uses the previous frame's matte (off by default) |
+| About | Open GitHub Page | Opens this repository |
 | Head | Calibration Near / Mid / Far, Record … Point | Two-point distance calibration (see below) |
 | Head | Head Status / Calibration / Head FPS / Head ms | Read-only state |
 
