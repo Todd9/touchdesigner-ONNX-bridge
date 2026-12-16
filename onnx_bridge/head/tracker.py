@@ -180,6 +180,7 @@ class HeadTracker:
         self._defaults_for_width = 0
         self._aligned = any(self.calib.measured.values())
         self.last = HeadResult()
+        self.series_ms: Dict[str, list] = {s.name: [0.0, 0] for s in self.series}  # totals for the log
 
     # ------------------------------------------------------------------ setup
     def _build(self, model_dir: Path, fuse: List[str], yolo_fallback: bool, providers) -> List[Series]:
@@ -254,6 +255,9 @@ class HeadTracker:
                     self._sizes[s.name].append(m.size)
                     self._zs[s.name].append(m.z)
             results[s.name] = m
+            acc = self.series_ms[s.name]
+            acc[0] += m.ms
+            acc[1] += 1
         if not self._aligned:
             self._align()
 
@@ -327,6 +331,15 @@ class HeadTracker:
             two = all(self.calib.b.get(self.key(s), 0.0) != 0.0 for s in base) and pts.count("@") >= 2
             return f"{pts} ({'2-point' if two else '1-point'})"
         return "aligned, not calibrated" if self._aligned else "not calibrated"
+
+    def timing_text(self) -> str:
+        """Average ms per model since the last call (for the bridge's log line)."""
+        parts = []
+        for name, acc in self.series_ms.items():
+            if acc[1] and not name.startswith("fused"):
+                parts.append(f"{name} {acc[0] / acc[1]:.1f}")
+            acc[0], acc[1] = 0.0, 0
+        return ", ".join(parts)
 
     def reset_tracking(self) -> None:
         for s in self.series:

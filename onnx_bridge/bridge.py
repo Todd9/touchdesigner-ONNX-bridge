@@ -717,7 +717,8 @@ class HeadWorker(threading.Thread):
         acc, self._ms_acc = self._ms_acc, [0.0, 0]
         if not acc[1]:
             return ""
-        return f"head {self.fps:.1f} fps {acc[0] / acc[1]:.1f} ms"
+        models = self.tracker.timing_text() if self.tracker is not None else ""
+        return f"head {self.fps:.1f} fps {acc[0] / acc[1]:.1f} ms" + (f" ({models})" if models else "")
 
     def send_state(self) -> None:
         self.bridge.send("/bridge/head/status", *self._state)
