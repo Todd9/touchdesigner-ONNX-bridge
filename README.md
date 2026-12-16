@@ -30,6 +30,11 @@ box. `tddfa_box` instead crops from the SCRFD box every frame, which is how
 
 ### Install
 
+Make sure Python 3.12 is installed on your system. If you have python, but a different version, run:
+```bat
+py install 3.12
+```
+Then:
 ```bat
 git clone https://github.com/Todd9/touchdesigner-ONNX-bridge.git
 cd touchdesigner-ONNX-bridge
