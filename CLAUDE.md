@@ -169,7 +169,10 @@ camera. Uses `cv2_enumerate_cameras`. DirectShow is the default backend
   boxes identical, crop boxes median 0.12 px different, same jitter, half the
   SCRFD calls. Logged as `scrfd_batch`; the per-series SCRFD ms are then cache
   lookups. **Measured on the 3090 Ti (matting off): scrfd_batch ~13.6 ms
-  (was ~28 for two calls), tddfa 2.0, yolo_n 2.8 → head ~18.7 ms, 31–33 fps.**
+  (was ~28 for two calls), tddfa 2.0, yolo_n 2.8 → head ~18.7 ms, 31–33 fps.
+  With matting on (MobileNetV3 fp16, 1080p30): matting 10.7 ms (back to the
+  RVM bridge's figure; it was ~20 before batching), Spout 1.3, latency
+  ~11.5 ms, head ~18 ms at 31–33 fps. Both fit the 33 ms frame.**
   Per-call overhead dominates these small models, so batching is the lever.
   Next options if needed: drop `scrfd` from `fuse`, or threads.
 - Before calibration the models' K values are scaled to agree (`_align`); the
@@ -318,8 +321,9 @@ the matte is used as an optional yes/no check instead.
 
 ## Open threads / next ideas
 
-- **Not yet run on Windows:** the head thread inside the bridge, the TD Head
-  page and CHOP. Check GPU sharing (matting ms with head on/off) first.
+- Bridge + head thread + TD Head page/CHOP confirmed working on Windows
+  (Dec 15). Still to test: calibration through the component, YOLO
+  fallback on a real turn-away, matte check.
 - Real installation test: tilt/height/FOV values, stand on uncalibrated tape
   marks (30", 4, 6, 9 ft) to check accuracy, turn-away fallback.
 - Measured focal length (checkerboard) and lens distortion for wall coords.
