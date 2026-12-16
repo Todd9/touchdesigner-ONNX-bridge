@@ -160,6 +160,7 @@ class HeadTracker:
     """
 
     SIZE_HISTORY = 60  # frames of sizes kept for calibration and alignment
+    YOLO_EVERY = 3  # while a face is visible, run YOLO on every Nth frame
 
     def __init__(self, model_dir: Path, calib_path: Optional[Path], fuse: Sequence[str] = ("scrfd", "scrfd_crop", "tddfa"),
                  yolo_fallback: bool = True, median: int = 5, matte_check: bool = False,
@@ -178,6 +179,7 @@ class HeadTracker:
         self._sizes: Dict[str, deque] = {s.name: deque(maxlen=self.SIZE_HISTORY) for s in self.series}
         self._zs: Dict[str, deque] = {s.name: deque(maxlen=self.SIZE_HISTORY) for s in self.series}
         self._defaults_for_width = 0
+        self._frame_no = 0
         self._aligned = any(self.calib.measured.values())
         self.last = HeadResult()
         self.series_ms: Dict[str, list] = {s.name: [0.0, 0] for s in self.series}  # totals for the log
@@ -239,10 +241,17 @@ class HeadTracker:
         self.geo.width, self.geo.height = w, h
         self._ensure_defaults(w)
         results: Dict[str, Measurement] = {}
+        self._frame_no += 1
         for s in self.order:
-            if s is self.yolo and not self.out.fallback:
-                results[s.name] = Measurement()  # fallback off: don't spend the time
-                continue
+            if s is self.yolo:
+                face_now = any(results.get(n, Measurement()).valid for n in ("scrfd", "scrfd_crop"))
+                if not self.out.fallback or (face_now and self._frame_no % self.YOLO_EVERY):
+                    # Fallback off: never needed. Face visible: YOLO only has to keep
+                    # learning the face/head ratio, so every few frames is plenty.
+                    # Face lost: every frame (it's the only source then).
+                    results[s.name] = Measurement()
+                    self.series_ms[s.name][1] += 1  # log shows the average per frame, skips included
+                    continue
             if isinstance(s, FusedSeries) and not self._aligned:
                 m = Measurement()  # the models don't share a scale yet
             else:

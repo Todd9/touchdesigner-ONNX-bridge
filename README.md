@@ -124,6 +124,7 @@ through OSC whether or not it launched it.
 | Matting | Model / Precision | MobileNetV3 (fast) or ResNet50 (better edges); FP16 recommended |
 | Matting | Downsample Ratio | See *Tuning* |
 | Matting | Reset Temporal State | Clears RVM's memory of previous frames if it gets stuck on something wrong |
+| Outputs | Spout Output | Spout on/off |
 | Outputs | Spout RGB | Camera image, or RVM's predicted foreground (removes background colour spill on edges) |
 | Outputs | Flip / Premultiply | Spout image options |
 | Outputs | Virtual Webcam / Image / Colour | Optional webcam output: raw, composited over a colour, or with alpha |
@@ -152,7 +153,9 @@ YOLO head box (while no face is visible) ─────────────
   mostly independent errors, so their average (geometric mean) is steadier
   than any of them. In tests it reached about 0.3% of distance per frame,
   roughly 8 mm at 3 m, before any filtering.
-- **Turned away:** the YOLO head detector takes over. Its distance is scaled by
+- **Turned away:** the YOLO head detector takes over. While a face is
+  visible it only runs every third frame (to keep learning the face/head
+  ratio); once the face is lost it runs every frame. Its distance is scaled by
   the face/head ratio learned while both were visible, so Z continues without
   a jump. It's anchored to the face while one is visible, so a chair back or
   poster can't take over. Pose (yaw/pitch/roll) isn't available in this mode.
@@ -162,9 +165,8 @@ YOLO head box (while no face is visible) ─────────────
   filtering:** smooth the channels in TouchDesigner (Lag, Filter, OneEuro), where
   it's easier to tune.
 - **Own thread:** head tracking reads the newest camera frame by itself, so it
-  never delays the matte. At 30 fps it has a 33 ms budget; in the head test
-  the four models took about 26 ms together on an RTX 3090 Ti (sharing the GPU
-  with RVM may add to that).
+  never delays the matte. At 30 fps it has a 33 ms budget. The 5 s log line
+  shows the average ms per model, so you can see where the time goes.
 
 ### Calibration
 

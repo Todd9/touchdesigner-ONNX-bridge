@@ -30,6 +30,7 @@ def main(argv=None) -> int:
     ap.add_argument("--downsample", type=float, help="RVM downsample_ratio (0.25 suits 1080p portrait)")
     ap.add_argument("--spout-name", help="Spout sender name")
     ap.add_argument("--no-spout", action="store_true", help="disable the Spout output")
+    ap.add_argument("--spout", action="store_true", help="enable the Spout output (if the config has it off)")
     ap.add_argument("--vcam", action="store_true", help="enable the virtual webcam output")
     ap.add_argument("--vcam-mode", choices=["raw", "matted", "alpha"],
                     help="alpha needs the Unity Capture driver")
@@ -84,6 +85,8 @@ def main(argv=None) -> int:
         cfg.model.downsample_ratio = args.downsample
     if args.spout_name:
         cfg.spout.sender_name = args.spout_name
+    if args.spout:
+        cfg.spout.enabled = True
     if args.no_spout:
         cfg.spout.enabled = False
     if args.vcam:

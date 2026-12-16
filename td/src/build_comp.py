@@ -110,6 +110,7 @@ def build():
     first(pg.appendPulse('Resetmatting', label='Reset Temporal State'))
 
     pg = comp.appendCustomPage('Outputs')
+    p = first(pg.appendToggle('Spout', label='Spout Output')); p.default = True; p.val = True
     p = first(pg.appendStr('Spoutname', label='Spout Sender')); p.default = 'ONNX_Bridge'; p.val = 'ONNX_Bridge'
     first(pg.appendToggle('Spoutinvert', label='Flip Spout Vertically'))
     p = first(pg.appendMenu('Spoutsource', label='Spout RGB'))

@@ -384,9 +384,12 @@ class Bridge:
                 self.spout.set_name(s.sender_name)
                 self.spout.invert = s.invert
         except Exception as exc:
+            # Leave s.enabled alone: it's the user's choice, and saving the
+            # config must not turn a one-off failure (e.g. SpoutGL missing
+            # at the time) into a permanent "off". It's retried the next time
+            # the settings are synced (any Spout change or TD reconnect).
             log.error("Spout unavailable: %s", exc)
             self.send("/bridge/error", f"spout: {exc}")
-            s.enabled = False
             self.spout = None
 
     def _sync_vcam(self) -> None:
@@ -403,9 +406,8 @@ class Bridge:
                 self.vcam.mode = v.mode
                 self.vcam.set_color(v.color)
         except Exception as exc:
-            log.error("Virtual webcam unavailable: %s", exc)
+            log.error("Virtual webcam unavailable: %s", exc)  # v.enabled kept, as for Spout
             self.send("/bridge/error", f"virtual webcam: {exc}")
-            v.enabled = False
             self.vcam = None
 
     # =====================================================================
@@ -423,6 +425,9 @@ class Bridge:
         self._start_osc()
         self.send("/bridge/hello", __version__)
         self._load_engine()
+        if not self.cfg.spout.enabled:
+            log.warning("Spout output is off (spout.enabled = false in the config). Turn it on with the "
+                        "component's Spout toggle, or start with --spout")
         self.outputs.start()
         self._on_output(self._sync_spout)
         self._on_output(self._sync_vcam)
@@ -528,7 +533,6 @@ class Bridge:
             except Exception as exc:
                 log.exception("Virtual webcam send failed")
                 self.send("/bridge/error", f"virtual webcam: {exc}")
-                self.cfg.virtualcam.enabled = False
                 self.vcam.close()
                 self.vcam = None
             t2 = time.perf_counter()

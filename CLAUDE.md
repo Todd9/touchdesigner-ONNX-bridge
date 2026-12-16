@@ -154,8 +154,14 @@ camera. Uses `cv2_enumerate_cameras`. DirectShow is the default backend
 - 3DDFA has no "no face" signal and fits anything, so `TddfaSeries` stops
   after 2 frames without a face from its source (found when a test covered the
   face and 3DDFA kept reporting distances from a blank patch).
-- With the fallback off, YOLO isn't run at all (saves ~8 ms). It's always
-  loaded if the export exists, so it can be switched on live.
+- YOLO runs every `YOLO_EVERY` (3) frames while SCRFD sees a face (it only
+  needs to keep learning the ratio), every frame once the face is lost, and
+  not at all with the fallback off. It's always loaded if the export exists,
+  so the fallback can be switched on live. First Windows run (head only,
+  matting off): scrfd 12.5, scrfd_crop 13.9, tddfa 2.6, yolo_n 13.0 ms →
+  ~42 ms, slower per model than in the bench (~8 ms); not yet explained.
+  Options if still too slow: drop `scrfd` from `fuse` (−13 ms), or run the
+  independent series in parallel threads.
 - Before calibration the models' K values are scaled to agree (`_align`); the
   fused output waits for that (~20 frames). Calibrating resets the learned
   YOLO ratio (it was in the old scale).
@@ -241,6 +247,13 @@ camera. Uses `cv2_enumerate_cameras`. DirectShow is the default backend
 
 ## Lessons from real hardware
 
+- **Output failures must not change saved settings.** The RVM bridge set
+  `spout.enabled = False` when creating the sender failed; on the first ONNX
+  bridge run SpoutGL wasn't installed yet, Save Bridge Config persisted the
+  `false`, and TD had no Spout toggle, so Spout stayed silently off. Now a
+  failure only logs/reports and is retried on the next sync; the component
+  has a **Spout Output** toggle (pushed on hello); startup warns when Spout is
+  off in the config. (Not back-ported to the RVM bridge, by the user's choice.)
 - **Spout: send `GL_RGBA`.** Sending BGRA with `GL_BGRA_EXT` arrived in TD with
   R and B swapped. The GPU graph builds RGBA directly.
 - **Premultiply bug (fixed):** never let one output reuse another output's RGBA

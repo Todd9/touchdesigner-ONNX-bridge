@@ -85,6 +85,7 @@ def push_all(comp):
     push_par(comp, p.Enable)
     push_par(comp, p.Model)
     push_par(comp, p.Downsample)
+    push_par(comp, p.Spout)
     push_par(comp, p.Spoutname)
     push_par(comp, p.Spoutinvert)
     push_par(comp, p.Spoutsource)
@@ -119,6 +120,8 @@ def push_par(comp, par):
         send(comp, '/bridge/matting/model', p.Model.eval(), p.Precision.eval())
     elif n == 'Downsample':
         send(comp, '/bridge/matting/downsample', float(par.eval()))
+    elif n == 'Spout':
+        send(comp, '/bridge/spout/enable', int(par.eval()))
     elif n == 'Spoutname':
         send(comp, '/bridge/spout/name', par.eval())
     elif n == 'Spoutinvert':
