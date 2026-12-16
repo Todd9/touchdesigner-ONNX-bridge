@@ -138,6 +138,8 @@ class Scrfd:
         self.size = size
         self.conf = conf
         self._centers = {}
+        self._cache_frame = None  # the frame the cache below belongs to (held, so its id can't be reused)
+        self._cache: dict = {}
 
     def _anchor_centers(self, fh: int, fw: int, stride: int) -> np.ndarray:
         key = (fh, fw, stride)
@@ -147,39 +149,89 @@ class Scrfd:
             self._centers[key] = np.repeat(c, self.NUM_ANCHORS, axis=0)
         return self._centers[key]
 
+    # ---- batching: several regions of one frame in a single model call ----
+    # The model's batch size is fixed at 1, but its input height is free, so
+    # the regions are letterboxed into size x size tiles stacked vertically
+    # and run as one tall image. For a model this small most of the time per
+    # call is overhead (copies, kernel launches, sync), so two regions cost
+    # little more than one. Each tile is letterboxed top-left, so a band of
+    # padding usually separates the content of neighbouring tiles.
+
+    def prefetch(self, frame: np.ndarray, rois: Sequence[Optional[Sequence[float]]]) -> None:
+        """Run all ``rois`` (None = whole frame) of ``frame`` in one call; later
+        ``detect`` calls for the same frame and region return the cached result."""
+        keys = []
+        for r in rois:
+            k = self._key(r)
+            if k not in keys:
+                keys.append(k)
+        if self._cache_frame is not frame:
+            self._cache_frame, self._cache = frame, {}
+        todo = [k for k in keys if k not in self._cache]
+        if todo:
+            for k, dets in zip(todo, self._run(frame, [None if k is None else k for k in todo])):
+                self._cache[k] = dets
+
+    @staticmethod
+    def _key(roi):
+        return None if roi is None else tuple(int(round(v)) for v in roi)
+
     def detect(self, frame: np.ndarray, roi=None) -> List[Detection]:
-        img, ox, oy = _crop(frame, roi)
-        if img.size == 0:
-            return []
-        canvas, scale, (px, py) = letterbox(img, self.size, pad_value=0, center=False)
-        blob = cv2.dnn.blobFromImage(canvas, 1 / 128.0, (self.size, self.size), (127.5, 127.5, 127.5), swapRB=True)
+        key = self._key(roi)
+        if self._cache_frame is frame and key in self._cache:
+            return self._cache[key]
+        if self._cache_frame is not frame:
+            self._cache_frame, self._cache = frame, {}
+        dets = self._run(frame, [key])[0]
+        self._cache[key] = dets
+        return dets
+
+    def _run(self, frame: np.ndarray, rois) -> List[List[Detection]]:
+        S = self.size
+        tiles, maps = [], []
+        for roi in rois:
+            img, ox, oy = _crop(frame, roi)
+            if img.size == 0:
+                img, ox, oy = np.zeros((S, S, 3), np.uint8), 0, 0
+            canvas, scale, (px, py) = letterbox(img, S, pad_value=0, center=False)
+            tiles.append(canvas)
+            maps.append((scale, px, py, ox, oy))
+        stacked = tiles[0] if len(tiles) == 1 else np.vstack(tiles)
+        H = stacked.shape[0]
+        blob = cv2.dnn.blobFromImage(stacked, 1 / 128.0, (S, H), (127.5, 127.5, 127.5), swapRB=True)
         outs = self.session.run(self.output_names, {self.input_name: blob})
-        boxes_all, scores_all, kps_all = [], [], []
+        per_tile = [([], [], []) for _ in rois]
         for i, stride in enumerate(self.STRIDES):
             scores = outs[i].reshape(-1)
-            bbox = outs[i + 3].reshape(-1, 4) * stride
-            kps = outs[i + 6].reshape(-1, 10) * stride
-            fh, fw = self.size // stride, self.size // stride
-            centers = self._anchor_centers(fh, fw, stride)
             keep = scores >= self.conf
             if not keep.any():
                 continue
-            c = centers[keep]
-            b = bbox[keep]
-            boxes_all.append(np.stack([c[:, 0] - b[:, 0], c[:, 1] - b[:, 1], c[:, 0] + b[:, 2], c[:, 1] + b[:, 3]], 1))
-            k = kps[keep].reshape(-1, 5, 2) + c[:, None, :]
-            kps_all.append(k)
-            scores_all.append(scores[keep])
-        if not boxes_all:
-            return []
-        boxes = np.concatenate(boxes_all)
-        scores = np.concatenate(scores_all)
-        kps = np.concatenate(kps_all)
-        boxes[:, [0, 2]] = (boxes[:, [0, 2]] - px) / scale + ox
-        boxes[:, [1, 3]] = (boxes[:, [1, 3]] - py) / scale + oy
-        kps[..., 0] = (kps[..., 0] - px) / scale + ox
-        kps[..., 1] = (kps[..., 1] - py) / scale + oy
-        return [Detection(boxes[i], float(scores[i]), kps=kps[i]) for i in nms(boxes, scores, 0.4)]
+            bbox = outs[i + 3].reshape(-1, 4)[keep] * stride
+            kps = outs[i + 6].reshape(-1, 10)[keep] * stride
+            c = self._anchor_centers(H // stride, S // stride, stride)[keep]
+            sc = scores[keep]
+            tile = np.minimum((c[:, 1] // S).astype(int), len(rois) - 1)
+            for t in np.unique(tile):
+                m = tile == t
+                ct = c[m].copy()
+                ct[:, 1] -= t * S
+                b = bbox[m]
+                per_tile[t][0].append(np.stack([ct[:, 0] - b[:, 0], ct[:, 1] - b[:, 1],
+                                                ct[:, 0] + b[:, 2], ct[:, 1] + b[:, 3]], 1))
+                per_tile[t][1].append(sc[m])
+                per_tile[t][2].append(kps[m].reshape(-1, 5, 2) + ct[:, None, :])
+        results = []
+        for (boxes_l, scores_l, kps_l), (scale, px, py, ox, oy) in zip(per_tile, maps):
+            if not boxes_l:
+                results.append([])
+                continue
+            boxes, scores, kps = np.concatenate(boxes_l), np.concatenate(scores_l), np.concatenate(kps_l)
+            boxes[:, [0, 2]] = (boxes[:, [0, 2]] - px) / scale + ox
+            boxes[:, [1, 3]] = (boxes[:, [1, 3]] - py) / scale + oy
+            kps[..., 0] = (kps[..., 0] - px) / scale + ox
+            kps[..., 1] = (kps[..., 1] - py) / scale + oy
+            results.append([Detection(boxes[i], float(scores[i]), kps=kps[i]) for i in nms(boxes, scores, 0.4)])
+        return results
 
 
 # --------------------------------------------------------------------------- 3DDFA_V2

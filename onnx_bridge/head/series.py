@@ -172,6 +172,16 @@ class DetectorSeries(Series):
         super().reset()
         self._roi = None
 
+    def planned_roi(self, frame: np.ndarray):
+        """The region this series will most likely run on this frame (None =
+        whole frame), so a batching detector can run several series' regions
+        in one call beforehand (Scrfd.prefetch). Only a hint: _measure still
+        decides, and anything not prefetched simply runs on its own."""
+        prev = self.last.box if self.last.valid else None
+        if not self.crop or prev is None:
+            return None
+        return self._stable_roi(prev, frame.shape[1], frame.shape[0])
+
     def _measure(self, frame, results) -> Measurement:
         fh, fw = frame.shape[:2]
         prev = self.last.box if self.last.valid else None

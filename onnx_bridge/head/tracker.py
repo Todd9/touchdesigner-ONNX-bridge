@@ -241,6 +241,7 @@ class HeadTracker:
         self.geo.width, self.geo.height = w, h
         self._ensure_defaults(w)
         results: Dict[str, Measurement] = {}
+        self._prefetch(frame)
         self._frame_no += 1
         for s in self.order:
             if s is self.yolo:
@@ -285,6 +286,21 @@ class HeadTracker:
         res.ms = (time.perf_counter() - t0) * 1000
         self.last = res
         return res
+
+    def _prefetch(self, frame: np.ndarray) -> None:
+        """Run every SCRFD series' region of this frame in one model call."""
+        by_det: Dict[int, tuple] = {}
+        for s in self.series:
+            det = getattr(s, "detector", None)
+            if isinstance(s, DetectorSeries) and hasattr(det, "prefetch"):
+                by_det.setdefault(id(det), (det, []))[1].append(s.planned_roi(frame))
+        for det, rois in by_det.values():
+            if len(rois) > 1:
+                t0 = time.perf_counter()
+                det.prefetch(frame, rois)
+                acc = self.series_ms.setdefault("scrfd_batch", [0.0, 0])
+                acc[0] += (time.perf_counter() - t0) * 1000
+                acc[1] += 1
 
     def _align(self) -> None:
         """Before calibration each model's distance rests on a guessed real size;

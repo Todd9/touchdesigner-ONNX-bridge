@@ -160,8 +160,16 @@ camera. Uses `cv2_enumerate_cameras`. DirectShow is the default backend
   so the fallback can be switched on live. First Windows run (head only,
   matting off): scrfd 12.5, scrfd_crop 13.9, tddfa 2.6, yolo_n 13.0 ms →
   ~42 ms, slower per model than in the bench (~8 ms); not yet explained.
-  Options if still too slow: drop `scrfd` from `fuse` (−13 ms), or run the
-  independent series in parallel threads.
+  With matting on: matting ~20 ms (vs ~10 in the RVM bridge, GPU sharing),
+  head ~38 ms. **SCRFD batching:** the model's batch is fixed at 1 but its
+  height is free, so `Scrfd.prefetch` stacks the full-frame tile and the crop
+  tile (640×1280) into one call; `DetectorSeries.planned_roi` tells the
+  tracker which regions to prefetch, and `detect` returns cached results for
+  the same frame (`is` identity) and region. Checked on 214.avi: full-frame
+  boxes identical, crop boxes median 0.12 px different, same jitter, half the
+  SCRFD calls. Logged as `scrfd_batch`; the per-series SCRFD ms are then cache
+  lookups. Not yet measured on the GPU. Next options: drop `scrfd` from
+  `fuse`, or threads.
 - Before calibration the models' K values are scaled to agree (`_align`); the
   fused output waits for that (~20 frames). Calibrating resets the learned
   YOLO ratio (it was in the old scale).
