@@ -65,12 +65,28 @@ def test_crop_roi_is_square_and_has_minimum():
     assert roi[2] - roi[0] == pytest.approx(720)
 
 
-def test_pick_target_prefers_overlap_then_size():
+def test_pick_target_follows_track_but_switches_to_a_clearly_bigger_head():
     small = Detection(np.array([0, 0, 50, 50], np.float32), 0.9)
     big = Detection(np.array([500, 500, 700, 700], np.float32), 0.9)
+    similar = Detection(np.array([300, 0, 355, 55], np.float32), 0.9)
     assert pick_target([small, big], None) is big
-    assert pick_target([small, big], np.array([2, 2, 52, 52], np.float32)) is small
+    # stuck on a small false detection: the real (bigger) head wins it back
+    assert pick_target([small, big], np.array([2, 2, 52, 52], np.float32)) is big
+    # two similar heads: keep the one being tracked
+    assert pick_target([small, similar], np.array([2, 2, 52, 52], np.float32)) is small
     assert pick_target([], None) is None
+
+
+def test_fused_series_geometric_mean_of_valid_sources():
+    from onnx_bridge.headtest.series import FusedSeries, Measurement
+    f = FusedSeries("fused", ["a", "b", "c"])
+    res = {"a": Measurement(valid=True, x=10, y=20, z=1.0), "b": Measurement(valid=True, x=30, y=40, z=4.0),
+           "c": Measurement(valid=False)}
+    m = f.update(None, res)
+    assert m.valid and m.metrics["n"] == 2
+    assert 1 / m.size == pytest.approx(2.0)  # sqrt(1 * 4)
+    assert (m.x, m.y) == (20, 30)
+    assert not f.update(None, {"c": Measurement()}).valid
 
 
 def test_detector_series_metrics_with_keypoints():
@@ -84,6 +100,7 @@ def test_detector_series_metrics_with_keypoints():
     s.metric_names = ["w", "h", "wh", "iod", "kps"]
     s.name, s.primary, s.kind = "scrfd", "iod", "face"
     s.detector, s.crop, s.crop_mult, s.crop_min = FakeScrfd(), False, 3.0, 320
+    s.full_every, s.max_jump, s._frames_since_full = 15, 1.8, 0
     from onnx_bridge.headtest.series import Measurement
     s.last = Measurement()
     m = s.update(np.zeros((480, 640, 3), np.uint8), {})
@@ -132,3 +149,18 @@ def test_calibration(tmp_path):
     again = Calibration(tmp_path / "cal.json")
     assert again.k["a:w"] == pytest.approx(150) and again.measured["a:w"]
     assert math.isnan(cal.distance("a:w", 0))
+
+
+def test_own_noise_separates_model_noise_from_shared_motion():
+    import importlib.util, pathlib
+    spec = importlib.util.spec_from_file_location("ah", pathlib.Path(__file__).parents[1] / "tools" / "analyze_headtest.py")
+    ah = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ah)
+    rng = np.random.default_rng(1)
+    motion = rng.normal(0, 0.005, 5000)  # shared by every model
+    sig = {"a:w": 0.002, "b:w": 0.004, "c:w": 0.008}
+    diffs = {k: motion + rng.normal(0, s, 5000) for k, s in sig.items()}
+    related = {k: {k} for k in diffs}
+    own = ah.own_noise(diffs, list(diffs), related)
+    for k, s in sig.items():
+        assert math.sqrt(own[k]) == pytest.approx(s, rel=0.2)

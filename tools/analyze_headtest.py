@@ -15,6 +15,13 @@ is turned into a distance and compared on the same footing:
   wander), "p2p" the full peak-to-peak range.
 * "jitter" is the robust frame-to-frame noise over the whole run, which
   ignores slow real movement, so it also works on walking footage.
+* "own" splits jitter into the part that is the model's own noise and the
+  part every model sees (real head movement), by comparing models with each
+  other (the "three-cornered hat" method used for clocks): if two models'
+  noise is independent, var(a - b) = own_a + own_b, and movement cancels.
+* "drift" is slow error: how far a track wanders from the consensus of all
+  series once both are smoothed over 0.5 s (head-pose and hair effects,
+  for example). Filters can't remove this part.
 
 Writes <csv>_summary.txt and <csv>_plot.png next to the CSV.
 """
@@ -28,19 +35,25 @@ from pathlib import Path
 
 import numpy as np
 
-SIZE_METRICS = ("w", "h", "wh", "iod", "kps", "scale")
+SIZE_METRICS = ("w", "h", "wh", "iod", "kps", "scale", "inv")
 
 
 def load(path: Path):
+    fused_sources = {}
     with open(path, newline="") as f:
-        rows = list(csv.reader(f))
+        lines = f.readlines()
+    for line in lines:
+        if line.startswith("# ") and " = average of " in line:
+            name, srcs = line[2:].strip().split(" = average of ")
+            fused_sources[name] = srcs.split(",")
+    rows = list(csv.reader(l for l in lines if not l.startswith("#")))
     header, body = rows[0], rows[1:]
     cols = {}
     for i, name in enumerate(header):
         col = np.array([float(r[i]) if i < len(r) and r[i] != "" else np.nan for r in body])
         cols[name] = col
     series = [h[:-6] for h in header if h.endswith("_valid")]
-    return cols, series
+    return cols, series, fused_sources
 
 
 def robust_jitter(v: np.ndarray) -> float:
@@ -49,6 +62,47 @@ def robust_jitter(v: np.ndarray) -> float:
     if d.size < 5:
         return math.nan
     return float(1.4826 * np.median(np.abs(d - np.median(d))) / math.sqrt(2))
+
+
+def rvar(x: np.ndarray) -> float:
+    """Robust variance (MAD based)."""
+    x = x[np.isfinite(x)]
+    if x.size < 10:
+        return math.nan
+    return float((1.4826 * np.median(np.abs(x - np.median(x)))) ** 2)
+
+
+def own_noise(diffs: dict, primaries: list, related: dict) -> dict:
+    """Per-track independent noise variance from frame-to-frame log-distance changes.
+
+    Solves own_i + own_j = var(d_i - d_j) by least squares over pairs of primary
+    tracks, then estimates every other track against the primaries it is not
+    related to (same series, or a fused series and its sources).
+    """
+    import itertools
+    rows, rhs = [], []
+    for i, j in itertools.combinations(range(len(primaries)), 2):
+        a, b = primaries[i], primaries[j]
+        if b in related[a]:
+            continue
+        v = rvar(diffs[a] - diffs[b])
+        if math.isfinite(v):
+            r = np.zeros(len(primaries))
+            r[i] = r[j] = 1
+            rows.append(r)
+            rhs.append(v)
+    own = {}
+    if len(rows) >= len(primaries) and len(primaries) >= 3:
+        sol = np.linalg.lstsq(np.array(rows), np.array(rhs), rcond=None)[0]
+        own = {p: max(float(v), 0.0) for p, v in zip(primaries, sol)}
+    for label in diffs:
+        if label in own:
+            continue
+        ests = [rvar(diffs[label] - diffs[p]) - own[p] for p in own if p not in related[label] and label not in related[p]]
+        ests = [e for e in ests if math.isfinite(e)]
+        if ests:
+            own[label] = max(float(np.median(ests)), 0.0)
+    return own
 
 
 def rolling_median(v: np.ndarray, n: int) -> np.ndarray:
@@ -91,10 +145,11 @@ def main() -> int:
     ap.add_argument("--no-plot", action="store_true")
     args = ap.parse_args()
 
-    cols, series = load(args.csv)
+    cols, series, fused_sources = load(args.csv)
     t = cols["t"]
     fps = 1 / np.median(np.diff(t)) if len(t) > 2 else 30.0
     n = len(t)
+    duration = t[-1] - t[0] if n > 1 else 0.0
 
     # Distance for every (series, metric): K / size, K chosen to match the
     # first series' median distance.
@@ -121,11 +176,46 @@ def main() -> int:
     consensus = np.nanmedian(np.stack([tracks[l] for l in labels]), axis=0)
     segs = find_still(consensus, fps, args.min_still, args.still_tol)
 
-    lines = [f"{args.csv.name}: {n} frames, {n / fps:.1f} s at {fps:.1f} fps; "
+    # ---- own noise and drift, on log distance (changes are relative)
+    primaries = [f"{s}:{_primary(cols, s)}" for s in series]
+    primaries = [p for p in primaries if p in tracks]
+    fused = [s for s in series if f"{s}_inv" in cols]
+    related = {l: {x for x in labels if x.split(":")[0] == l.split(":")[0]} for l in labels}
+    for f in fused:
+        # a fused series shares noise with its sources (all of them if the CSV doesn't say which)
+        srcs = fused_sources.get(f) or [x for x in series if x != f]
+        members = {x for x in labels if x.split(":")[0] in srcs}
+        for l in labels:
+            if l.split(":")[0] == f:
+                related[l] |= members
+            elif l in members:
+                related[l] |= {x for x in labels if x.split(":")[0] == f}
+    logs = {l: np.log(tracks[l]) for l in labels}
+    good = np.append(np.diff(t) < 1.5 * np.median(np.diff(t)), False)[:-1] if n > 1 else np.array([])
+    base = [p for p in primaries if p.split(":")[0] not in fused]
+    cons0 = np.nanmedian(np.stack([logs[p] for p in base]), axis=0) if base else np.zeros(n)
+    diffs = {}
+    for l in labels:
+        # leave out frames where this track is off by >15% (wrong target, lost face):
+        # those are counted as spikes, not as everyday jitter
+        ok = np.abs(logs[l] - cons0) < 0.15
+        diffs[l] = np.where(good & ok[1:] & ok[:-1], np.diff(logs[l]), np.nan)
+    own = own_noise(diffs, base, related)
+    cons_log = np.nanmedian(np.stack([logs[p] for p in base]), axis=0) if base else np.log(consensus)
+    smooth_n = max(3, int(fps * 0.5)) | 1
+    cons_s = rolling_median(cons_log, smooth_n)
+    drift = {}
+    for l in labels:
+        dev = rolling_median(logs[l], smooth_n) - cons_s
+        drift[l] = math.sqrt(rvar(dev)) * 100 if np.isfinite(dev).sum() > 20 else math.nan
+
+    lines = [f"{args.csv.name}: {n} frames over {duration:.1f} s ({fps:.1f} fps between frames"
+             f"{'; includes pauses/gaps' if duration > 1.2 * n / fps else ''}); "
              f"distances scaled to {series[0]}'s median {ref_med:.2f} m",
              f"{len(segs)} still segment(s): " + ", ".join(
                  f"{t[a]:.1f}-{t[b - 1]:.1f}s @ {np.nanmedian(consensus[a:b]):.2f} m" for a, b in segs), ""]
-    hdr = f"{'series:metric':<24}{'det%':>6}{'ms':>7}{'jitter':>10}{'jit%':>7}{'still std':>11}{'std%':>7}{'p2p':>9}{'spikes':>8}"
+    hdr = (f"{'series:metric':<24}{'det%':>6}{'ms':>6}{'jitter':>9}{'jit%':>7}{'own%':>7}{'drift%':>8}"
+           f"{'still std%':>11}{'p2p':>8}{'spikes':>8}")
     lines.append(hdr)
     lines.append("-" * len(hdr))
     rows = []
@@ -144,12 +234,40 @@ def main() -> int:
         d = np.abs(np.diff(z))
         d = d[np.isfinite(d)]
         spikes = int((d > 6 * jit * math.sqrt(2)).sum()) if jit > 0 else 0
-        std = np.mean(stds) if stds else math.nan
-        rows.append((np.mean(rels) if rels else jit / ref_med * 100, l))
-        lines.append(f"{l:<24}{det[s]:6.1f}{ms[s]:7.1f}{jit * 100:8.2f}cm{jit / ref_med * 100:6.2f}%"
-                     f"{std * 100:9.2f}cm{(np.mean(rels) if rels else math.nan):6.2f}%"
-                     f"{(np.mean(p2ps) * 100 if p2ps else math.nan):7.1f}cm{spikes:8d}")
-    lines += ["", "Steadiest (still std%, else jitter%): " + ", ".join(l for _, l in sorted(rows)[:3])]
+        o = math.sqrt(own[l]) * 100 if l in own else math.nan
+        rows.append((o if math.isfinite(o) else 99, drift[l] if math.isfinite(drift[l]) else 99, l))
+        lines.append(f"{l:<24}{det[s]:6.1f}{ms[s]:6.1f}{jit * 100:7.2f}cm{jit / ref_med * 100:6.2f}%{o:6.2f}%"
+                     f"{drift[l]:7.2f}%{(np.mean(rels) if rels else math.nan):10.2f}%"
+                     f"{(np.mean(p2ps) * 100 if p2ps else math.nan):6.1f}cm{spikes:8d}")
+    lines += ["", "jit% = frame-to-frame jitter; own% = the model's own part of it; drift% = slow error vs consensus",
+              "Lowest own noise: " + ", ".join(f"{l} {o:.2f}%" for o, _, l in sorted(rows)[:4]),
+              "Lowest drift:     " + ", ".join(f"{l} {d:.2f}%" for _, d, l in sorted(rows, key=lambda r: r[1])[:4])]
+    # ---- what-if averages of the live metrics, from this same recording
+    combos = []
+    import itertools
+    cand = [p for p in base if np.isfinite(diffs[p]).sum() > 50]
+    for k in (2, 3):
+        for members in itertools.combinations(cand, k):
+            others = [p for p in own if p in cand and p not in members]
+            if len(others) < 2:
+                continue
+            avg = np.nanmean(np.stack([logs[m] for m in members]), axis=0)
+            ok = np.abs(avg - cons0) < 0.15
+            d = np.where(good & ok[1:] & ok[:-1], np.diff(avg), np.nan)
+            ests = [rvar(d - diffs[o]) - own[o] for o in others]
+            ests = [e for e in ests if math.isfinite(e)]
+            dev = rolling_median(avg, smooth_n) - cons_s
+            indep = math.sqrt(sum(own[m] for m in members if m in own)) / k * 100
+            if ests:
+                combos.append((math.sqrt(max(np.mean(ests), 0)) * 100, indep, math.sqrt(rvar(dev)) * 100,
+                               " + ".join(members)))
+    if combos:
+        lines += ["", "What if we averaged them? (geometric mean, from this recording. own% is measured against the "
+                  "models left out, so it's rough with few series; 'indep' is what independent noise would give. "
+                  "drift is vs the consensus of all series, which flatters averages of many of them)",
+                  f"{'average of':<48}{'own%':>7}{'indep':>8}{'drift%':>8}"]
+        for o, ind, d, name in sorted(combos, key=lambda c: c[0] + c[2])[:8]:
+            lines.append(f"{name:<48}{o:6.2f}%{ind:7.2f}%{d:7.2f}%")
     if segs:
         lines += ["", "Mean distance per still segment (compare with your tape marks):",
                   f"{'segment':<16}" + "".join(f"{s[:12]:>13}" for s in series)]

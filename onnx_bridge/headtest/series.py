@@ -26,6 +26,7 @@ REAL_SIZE = {
     "iod": 0.063,   # distance between the eye keypoints
     "kps": 0.045,   # RMS distance of the 5 face keypoints from their centroid
     "scale": 0.15,  # 3DDFA scale, expressed as the pixel width of 15 cm of face
+    "inv": None,    # fused: size is already 1 / distance, so K starts at 1
 }
 BFM_UNITS_PER_15CM = 150000.0  # 3DDFA's BFM mesh is in micrometres
 
@@ -42,6 +43,7 @@ class Measurement:
     roi: Optional[np.ndarray] = None  # region the model looked at (crop modes)
     kps: Optional[np.ndarray] = None
     metrics: Dict[str, float] = field(default_factory=dict)
+    z: float = math.nan  # distance in metres, filled in by the app after calibration
 
 
 class Series:
@@ -73,6 +75,10 @@ class Series:
         raise NotImplementedError
 
 
+def _area(box: np.ndarray) -> float:
+    return max(float((box[2] - box[0]) * (box[3] - box[1])), 1e-6)
+
+
 def crop_roi(box: np.ndarray, frame_w: int, frame_h: int, mult: float, min_side: float) -> np.ndarray:
     """Square region centred on ``box``, ``mult`` times its larger side."""
     cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
@@ -81,23 +87,43 @@ def crop_roi(box: np.ndarray, frame_w: int, frame_h: int, mult: float, min_side:
     return np.array([cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2], np.float32)
 
 
-def pick_target(dets: List[Detection], prev: Optional[np.ndarray]) -> Optional[Detection]:
-    """The viewer: the detection overlapping last frame's box, else the largest."""
+def _roi_still_fits(roi: np.ndarray, box: np.ndarray, mult: float, min_side: float) -> bool:
+    """Keep using ``roi`` while the box stays in its middle and roughly the planned size."""
+    side = roi[2] - roi[0]
+    want = max(mult * max(box[2] - box[0], box[3] - box[1]), min_side)
+    if not (0.75 < want / side < 1.33):
+        return False
+    margin = side * 0.15
+    return (box[0] > roi[0] + margin and box[2] < roi[2] - margin and
+            box[1] > roi[1] + margin and box[3] < roi[3] - margin)
+
+
+def pick_target(dets: List[Detection], prev: Optional[np.ndarray], switch_ratio: float = 1.5) -> Optional[Detection]:
+    """The viewer is the biggest head in view.
+
+    Keep following last frame's box (so two similar heads don't make it flip),
+    but switch whenever another detection is clearly bigger. Without the
+    switch, a false detection picked up during a one-frame miss (the shelf
+    clutter in the first live runs) was followed for good.
+    """
     if not dets:
         return None
+    largest = max(dets, key=lambda d: d.w * d.h)
     if prev is not None:
         overlaps = iou(prev, np.stack([d.box for d in dets]))
         best = int(np.argmax(overlaps))
         if overlaps[best] > 0.3:
-            return dets[best]
-    return max(dets, key=lambda d: d.w * d.h)
+            tracked = dets[best]
+            if largest.w * largest.h < switch_ratio * tracked.w * tracked.h:
+                return tracked
+    return largest
 
 
 class DetectorSeries(Series):
     """YOLO head or SCRFD face boxes, full frame or cropped around the last box."""
 
     def __init__(self, name: str, detector, crop: bool = False, primary: str = "w",
-                 crop_mult: float = 3.0, crop_min: float = 320.0):
+                 crop_mult: float = 3.0, crop_min: float = 320.0, full_every: int = 15):
         self.kind = "head" if isinstance(detector, YoloHead) else "face"
         self.metric_names = ["w", "h", "wh"] + (["iod", "kps"] if isinstance(detector, Scrfd) else [])
         super().__init__(name, primary)
@@ -105,17 +131,57 @@ class DetectorSeries(Series):
         self.crop = crop
         self.crop_mult = crop_mult
         self.crop_min = crop_min
+        # Crop mode still checks the whole frame now and then, so a bigger
+        # (closer) head that walks in is noticed.
+        self.full_every = full_every
+        self.max_jump = 1.8  # area ratio per frame that counts as a glitch
+        self._frames_since_full = 0
+        self._roi: Optional[np.ndarray] = None
+
+    def _stable_roi(self, box: np.ndarray, fw: int, fh: int) -> np.ndarray:
+        """The crop stays put until the head nears its edge or changes size a
+        lot. A crop that follows the box every frame closes a feedback loop
+        (box -> crop -> box) that made YOLO flip between two box sizes on
+        alternate frames."""
+        new = crop_roi(box, fw, fh, self.crop_mult, self.crop_min)
+        if self._roi is not None:
+            # compare against the unclipped plan; clipping at the frame edge is fine
+            if _roi_still_fits(self._roi, box, self.crop_mult, self.crop_min) or \
+                    (new[2] - new[0] >= max(fw, fh) and self._roi[2] - self._roi[0] >= max(fw, fh)):
+                return self._roi
+        self._roi = new
+        return new
+
+    def reset(self) -> None:
+        super().reset()
+        self._roi = None
 
     def _measure(self, frame, results) -> Measurement:
         fh, fw = frame.shape[:2]
         prev = self.last.box if self.last.valid else None
         roi = None
         dets: List[Detection] = []
+        self._frames_since_full += 1
+        if self.crop and prev is not None and self._frames_since_full >= self.full_every:
+            # Periodic look at the whole frame, only to notice a bigger (closer)
+            # head. The measurement itself still comes from the crop, so the
+            # two input scales never alternate in the output.
+            self._frames_since_full = 0
+            other = pick_target(self.detector.detect(frame), prev)
+            if other is not None and iou(prev, other.box[None])[0] < 0.3:
+                prev = other.box
         if self.crop and prev is not None:
-            roi = crop_roi(prev, fw, fh, self.crop_mult, self.crop_min)
+            roi = self._stable_roi(prev, fw, fh)
             dets = self.detector.detect(frame, roi)
+            d = pick_target(dets, prev)
+            # A crop only sees what's near the last box: if the size jumps,
+            # distrust it and look at the whole frame instead.
+            if d is not None and not (1 / self.max_jump < (d.w * d.h) / _area(prev) < self.max_jump):
+                dets = []
         if not dets:
             roi = None
+            self._roi = None
+            self._frames_since_full = 0
             dets = self.detector.detect(frame)
         d = pick_target(dets, prev)
         if d is None:
@@ -175,4 +241,31 @@ class TddfaSeries(Series):
         m = Measurement(valid=True, x=r.center[0], y=r.center[1], score=src.score if src and src.valid else math.nan,
                         roi=roi)
         m.metrics = {"scale": scale, "yaw": r.yaw, "pitch": r.pitch, "roll": r.roll}
+        return m
+
+
+class FusedSeries(Series):
+    """Average of other series' calibrated distances (geometric mean).
+
+    The models' frame-to-frame noise turned out to be mostly independent, so
+    averaging n of them should cut it by up to sqrt(n). Uses whichever sources
+    are valid this frame. ``size`` is 1 / distance so the usual K / size
+    calibration still applies (K = 1 until you press C).
+    """
+
+    kind = "fused"
+    metric_names = ["inv", "n"]
+
+    def __init__(self, name: str, sources: List[str]):
+        super().__init__(name, "inv")
+        self.sources = sources
+
+    def _measure(self, frame, results) -> Measurement:
+        ms = [results[s] for s in self.sources if s in results and results[s].valid and results[s].z > 0]
+        if not ms:
+            return Measurement()
+        z = math.exp(sum(math.log(m.z) for m in ms) / len(ms))
+        m = Measurement(valid=True, x=float(np.mean([m.x for m in ms])), y=float(np.mean([m.y for m in ms])),
+                        score=float(len(ms)))
+        m.metrics = {"inv": 1.0 / z, "n": float(len(ms))}
         return m

@@ -19,7 +19,7 @@ import numpy as np
 
 from ..capture import LIVE, CaptureThread
 from ..config import CameraConfig
-from .series import REAL_SIZE, DetectorSeries, Measurement, Series, TddfaSeries
+from .series import REAL_SIZE, FusedSeries, Measurement, Series
 from .stats import Calibration, Rolling, focal_px, robust_noise, spike_count
 
 log = logging.getLogger(__name__)
@@ -66,11 +66,15 @@ class HeadTest:
     def _setup(self, width: int) -> None:
         self.focal = focal_px(width, self.hfov)
         for s in self.series:
-            self.calib.ensure_default(self.key(s), self.focal, REAL_SIZE[s.primary])
+            if not isinstance(s, FusedSeries):
+                self.calib.ensure_default(self.key(s), self.focal, REAL_SIZE[s.primary])
         if self.csv_path:
             self.csv_path.parent.mkdir(parents=True, exist_ok=True)
             self._csv_file = open(self.csv_path, "w", newline="")
             self._csv = csv.writer(self._csv_file)
+            for s in self.series:
+                if isinstance(s, FusedSeries):
+                    self._csv_file.write(f"# {s.name} = average of {','.join(s.sources)}\n")
             header = ["frame", "t"]
             for s in self.series:
                 header += [f"{s.name}_{c}" for c in ("valid", "x", "y", "score", "size", "z", "ms")]
@@ -82,11 +86,16 @@ class HeadTest:
     def process(self, frame: np.ndarray, index: int, t: float) -> Dict[str, Measurement]:
         results: Dict[str, Measurement] = {}
         for s in self.series:
-            results[s.name] = s.update(frame, results)
+            if isinstance(s, FusedSeries) and not self._fusable(s):
+                m = Measurement()  # sources not on a common scale yet (see _align)
+            else:
+                m = s.update(frame, results)
+            m.z = self.z_of(s, m)
+            results[s.name] = m
         row = [index, f"{t:.4f}"]
         for s in self.series:
             m = results[s.name]
-            z = self.calib.distance(self.key(s), m.size) if m.valid else math.nan
+            z = m.z
             self.rolling[s.name].push(z, m.size if m.valid else math.nan, m.ms)
             self.history_all[s.name].append(z)
             self.ms_all[s.name].append(m.ms)
@@ -101,25 +110,42 @@ class HeadTest:
             self._align()
         return results
 
+    def _fusable(self, s: FusedSeries) -> bool:
+        return self._aligned or self._calibrated(s)
+
+    def _calibrated(self, s: Series) -> bool:
+        if isinstance(s, FusedSeries):
+            byname = {x.name: x for x in self.series}
+            return all(self.calib.measured.get(self.key(byname[n])) for n in s.sources if n in byname)
+        return bool(self.calib.measured.get(self.key(s)))
+
+    def z_of(self, s: Series, m: Measurement) -> float:
+        if not m.valid:
+            return math.nan
+        if isinstance(s, FusedSeries):  # already a distance; follows its sources' calibration
+            return 1.0 / m.size if m.size > 0 else math.nan
+        return self.calib.distance(self.key(s), m.size)
+
     def _align(self) -> None:
         """Until you calibrate, each series' distance rests on a guessed real
         size, so they disagree. Once there's enough data, scale the uncalibrated
         series so their medians match: then the plot overlays and the cm noise
         figures are comparable. (Relative noise doesn't depend on this.)"""
         meds = {}
-        for s in self.series:
+        base = [s for s in self.series if not isinstance(s, FusedSeries)]
+        for s in base:
             z = np.array(self.rolling[s.name].z, np.float64)
             z = z[np.isfinite(z)]
             if z.size >= 20:
                 meds[s.name] = float(np.median(z))
-        if len(meds) < len(self.series) and self._frames < 120:
+        if len(meds) < len(base) and self._frames < 120:
             return
         if not meds:
             return
         ref = float(np.median(list(meds.values())))
         for s in self.series:
             key = self.key(s)
-            if s.name not in meds or self.calib.measured.get(key):
+            if s.name not in meds or self.calib.measured.get(key) or isinstance(s, FusedSeries):
                 continue
             f = ref / meds[s.name]
             self.calib.k[key] *= f
@@ -145,6 +171,8 @@ class HeadTest:
     def calibrate(self) -> None:
         done = []
         for s in self.series:
+            if isinstance(s, FusedSeries):
+                continue
             sizes = list(self.rolling[s.name].size)[-self.stats_window:]
             if self.calib.calibrate(self.key(s), sizes, self.calib_distance):
                 done.append(s.name)
@@ -200,13 +228,13 @@ class HeadTest:
         for i, s in enumerate(self.series):
             st = self.rolling[s.name].summary(self.stats_window)
             c = COLORS[i % len(COLORS)] if self.visible[s.name] else (90, 90, 90)
-            cal = "*" if self.calib.measured.get(self.key(s)) else ""
+            cal = "*" if self._calibrated(s) else ""
             vals = [f"{i + 1} {s.name}", s.primary, f"{st['z']:.2f}{cal}", f"{st['noise_cm']:.2f}cm",
                     f"{st['rel_pct']:.2f}%", str(st["spikes"]), f"{st['det_pct']:.0f}", f"{st['ms']:.1f}"]
             for (label, dx), v in zip(cols, vals):
                 _text(canvas, v, (x0 + dx, 100 + 24 * i), c, 0.45)
         y = 100 + 24 * len(self.series) + 16
-        if any(self.calib.measured.get(self.key(s)) for s in self.series):
+        if any(self._calibrated(s) for s in self.series):
             note = f"* calibrated at {self.calib_distance:.2f} m (C key)"
         elif self._aligned:
             note = f"uncalibrated: series scaled to agree; press C at {self.calib_distance:.2f} m"

@@ -22,11 +22,24 @@ analysis.
 | `yolo_n`, `yolo_m` | YOLOv8 head detector (nano/medium), trained on SCUT-HEAD | Head box, which works even with the face turned away |
 | `scrfd`, `scrfd10g` | InsightFace SCRFD 0.5GF / 10GF | Face box + 5 keypoints (eyes, nose, mouth corners) |
 | `tddfa` | 3DDFA_V2 (MobileNet-V1) | Scale of a fitted 3D face model, plus yaw/pitch/roll |
-| `…_crop` | same models | Runs on a full-resolution crop around last frame's box instead of the whole frame, so the head covers many more of the model's input pixels |
+| `…_crop` | same models | Runs on a full-resolution crop around the head instead of the whole frame, so the head covers many more of the model's input pixels |
+| `fused` | none (0 ms) | Geometric mean of other series' distances (`--fuse`, default `scrfd,scrfd_crop`). Their noise is mostly independent, so averaging cuts it |
 
 `tddfa` tracks its own crop from frame to frame, starting from `scrfd_crop`'s
 box. `tddfa_box` instead crops from the SCRFD box every frame, which is how
 3DDFA_V2's own demo works.
+
+**Tracking:** each series follows the biggest head in view. It keeps the head
+it's already tracking, but switches when another detection is at least 1.5×
+larger, so it can't get stuck on a false detection. Crop mode:
+- the crop stays put until the head nears its edge or changes size a lot
+  (a crop that followed the box every frame made YOLO flip between two box
+  sizes)
+- the whole frame is checked every 15 frames for a closer person
+- a sudden size jump in the crop falls back to a full-frame pass
+
+`fused` only starts once its sources are on a common scale (after the
+automatic alignment, or after `C`).
 
 ### Install
 
@@ -102,10 +115,23 @@ python tools\analyze_headtest.py headtest_runs\20261214_101500_corridor_marks.cs
 
 The analyzer compares **every** size metric in the CSV, not just the one
 shown live: box width, height and √(w·h), SCRFD eye distance (`iod`), the
-spread of the 5 keypoints (`kps`), and 3DDFA scale. It finds the periods when
-the person stood still, reports spread and peak-to-peak range within them,
-and lists the mean distance of each still segment, so you can check it
-against tape marks. It writes `_summary.txt` and `_plot.png` next to the CSV.
+spread of the 5 keypoints (`kps`), and 3DDFA scale. For each one it reports:
+
+- **jit%**: frame-to-frame jitter as a % of distance.
+- **own%**: the part of the jitter that is the model's own noise, as opposed
+  to real head movement, which every model sees. It's found by comparing
+  models with each other: movement cancels in the difference between two
+  models and their noise doesn't. This is the part averaging can reduce.
+- **drift%**: slow error. It's how far the metric wanders from the consensus
+  of all series over half a second or more, e.g. because of head pose, hair
+  or a cap. Filters can't remove it.
+- **What if we averaged them?**: the same numbers for averages of 2 and 3
+  series, computed from the recording you already have. Use it to choose
+  `--fuse`.
+- **Still segments**: their spread, and each segment's mean distance, to check
+  against tape marks.
+
+It writes `_summary.txt` and `_plot.png` next to the CSV.
 
 ### OSC to TouchDesigner
 
@@ -120,6 +146,7 @@ value:
 | `/headtest/<series>/u`, `/v` | head centre, 0–1 (v = 0 at the bottom) |
 | `/headtest/<series>/size` | size metric, pixels |
 | `/headtest/tddfa/yaw`, `/pitch`, `/roll` | degrees |
+| `/headtest/fused/z` | the averaged distance |
 
 That lets you test filters (Lag, Filter, your OneEuro) on each series inside TD.
 

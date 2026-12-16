@@ -18,11 +18,12 @@ SERIES_HELP = """series (comma separated, optional :metric suffix to pick the li
   scrfd10g, scrfd10g_crop SCRFD-10GF (bigger, one-time 290 MB download)
   tddfa                   3DDFA_V2 scale, tracking its own crop (seeded by scrfd_crop)
   tddfa_box               3DDFA_V2 scale, cropped from the scrfd_crop box every frame
+  fused                   geometric mean of other series' distances (--fuse, default scrfd,scrfd_crop)
 metrics: YOLO w|h|wh, SCRFD w|h|wh|iod|kps, 3DDFA scale. All are logged to the CSV
 regardless; the suffix only picks what the live plot shows. e.g. scrfd_crop:iod
 """
 
-DEFAULT_SERIES = "yolo_n,yolo_n_crop,scrfd,scrfd_crop,tddfa"
+DEFAULT_SERIES = "yolo_n,yolo_n_crop,scrfd,scrfd_crop,tddfa,fused"
 
 
 def parse_mode(text: str):
@@ -35,10 +36,19 @@ def parse_mode(text: str):
 def build_series(spec: str, model_dir: Path, providers, args):
     from ..models import ensure
     from .detectors import Scrfd, Tddfa, YoloHead
-    from .series import DetectorSeries, TddfaSeries
+    from .series import DetectorSeries, FusedSeries, TddfaSeries
 
     items = [s.strip() for s in spec.split(",") if s.strip()]
     names = [i.split(":")[0] for i in items]
+    fuse = [f.strip() for f in args.fuse.split(",") if f.strip()]
+    if "fused" in names:
+        # sources must run before the fused series
+        items = [i for i in items if i.split(":")[0] != "fused"]
+        for f in fuse:
+            if f not in [i.split(":")[0] for i in items]:
+                items.append(f)
+        items.append("fused")
+        names = [i.split(":")[0] for i in items]
     if any(n.startswith("tddfa") for n in names) and "scrfd_crop" not in names:
         items.insert(0, "scrfd_crop")  # 3DDFA needs a face box to start from
     cache = {}
@@ -66,6 +76,8 @@ def build_series(spec: str, model_dir: Path, providers, args):
             out.append(DetectorSeries(name, det(base), crop, metric or "w", args.crop_mult))
         elif base in ("scrfd", "scrfd10g"):
             out.append(DetectorSeries(name, det(base), crop, metric or "w", args.crop_mult))
+        elif name == "fused":
+            out.append(FusedSeries("fused", fuse))
         elif name in ("tddfa", "tddfa_box"):
             out.append(TddfaSeries(name, det("tddfa"), "scrfd_crop", "box" if name == "tddfa_box" else "track",
                                    metric or "scale"))
@@ -93,6 +105,7 @@ def main(argv=None) -> int:
     mdl.add_argument("--cpu", action="store_true", help="run on the CPU instead of CUDA")
     mdl.add_argument("--conf", type=float, default=0.35, help="YOLO score threshold")
     mdl.add_argument("--scrfd-size", type=int, default=640, help="SCRFD input size (default 640)")
+    mdl.add_argument("--fuse", default="scrfd,scrfd_crop", help="series averaged by 'fused' (default %(default)s)")
     mdl.add_argument("--crop-mult", type=float, default=3.0, help="crop side = this x the last box (default 3)")
     out = ap.add_argument_group("distance and output")
     out.add_argument("--hfov", type=float, default=78.0, help="camera horizontal FOV, degrees (until calibrated)")
