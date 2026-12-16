@@ -142,7 +142,7 @@ def build():
     p = first(pg.appendInt('Headmedian', label='Median Frames (1 = off)'))
     p.min = 1; p.clampMin = True; p.normMin, p.normMax, p.default, p.val = 1, 15, 5, 5
     p = first(pg.appendToggle('Headfallback', label='YOLO Fallback (face turned away)')); p.default = True; p.val = True
-    first(pg.appendToggle('Headmattecheck', label='Matte Check (adds one frame delay)'))
+    first(pg.appendToggle('Headmattecheck', label='Matte Check (uses previous frame)'))
     for name, label, default in (('Calibnear', 'Calibration Near (m)', 0.9), ('Calibmid', 'Calibration Mid (m)', 1.5),
                                  ('Calibfar', 'Calibration Far (m)', 2.4)):
         p = first(pg.appendFloat(name, label=label))

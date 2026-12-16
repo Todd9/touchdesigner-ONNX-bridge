@@ -140,9 +140,8 @@ camera. Uses `cv2_enumerate_cameras`. DirectShow is the default backend
   Working Dir `../`, resolved against `project.folder` by
   `bridge_logic._resolve` (Windows resolves a relative exe against TD's own
   cwd otherwise); a bare command like `py` is left alone. **About** page:
-  Open GitHub Page (`ui.viewFile(url)`). The Matte Check label says "adds one
-  frame delay" at the user's wording; strictly it uses the previous frame's
-  matte and doesn't delay the output.
+  Open GitHub Page (`ui.viewFile(url)`). Matte Check is labelled "(uses previous
+  frame)": it checks against last frame's matte and doesn't delay the output.
 - The TD code was written without TD available. The parameter-name guesses are
   wrapped in `setp()`. It has been confirmed working in TD 2025.32460.
 
