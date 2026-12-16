@@ -19,19 +19,20 @@ import numpy as np
 
 from ..capture import LIVE, CaptureThread
 from ..config import CameraConfig
-from .series import REAL_SIZE, FusedSeries, Measurement, Series
-from .stats import Calibration, Rolling, focal_px, robust_noise, spike_count
+from .series import REAL_SIZE, FusedSeries, MedianSeries, Measurement, Series
+from .stats import Calibration, Rolling, focal_px, robust_noise, spike_count, wall_coords
 
 log = logging.getLogger(__name__)
 
 COLORS = [(80, 200, 255), (0, 140, 255), (120, 255, 120), (0, 200, 0), (255, 160, 80), (255, 80, 200),
           (200, 200, 200), (60, 60, 255)]
-WINDOW = "headtest  [q quit | c calibrate | space pause | 1-8 show/hide | r reset]"
+WINDOW = "headtest  [q quit | n/c/f calibrate near/mid/far | x clear cal | [ ] tilt | space pause | 1-8 show/hide | r reset]"
 
 
 class HeadTest:
     def __init__(self, series: List[Series], *, camera: Optional[CameraConfig] = None, source: str = "",
                  hfov: float = 78.0, calib_path: Optional[Path] = None, calib_distance: float = 1.5,
+                 calib_near: float = 0.9, calib_far: float = 2.4, tilt: float = 15.0, cam_height: float = 2.13,
                  csv_path: Optional[Path] = None, osc_target: Optional[tuple] = None, preview: bool = True,
                  history: int = 600, stats_window: int = 60):
         self.series = series
@@ -41,6 +42,10 @@ class HeadTest:
         self.hfov = hfov
         self.calib = Calibration(calib_path)
         self.calib_distance = calib_distance
+        self.calib_points = {"near": calib_near, "mid": calib_distance, "far": calib_far}
+        self.tilt = tilt
+        self.cam_height = cam_height
+        self._frame_size = (0, 0)
         self.csv_path = csv_path
         self.preview = preview
         self.stats_window = stats_window
@@ -66,8 +71,10 @@ class HeadTest:
 
     def _setup(self, width: int) -> None:
         self.focal = focal_px(width, self.hfov)
+        log.info("tilt %.1f deg, camera height %.2f m, focal %.0f px (hfov %g)", self.tilt, self.cam_height,
+                 self.focal, self.hfov)
         for s in self.series:
-            if not isinstance(s, FusedSeries):
+            if not _derived(s):
                 self.calib.ensure_default(self.key(s), self.focal, REAL_SIZE[s.primary])
         if self.csv_path:
             self.csv_path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,18 +83,28 @@ class HeadTest:
             for s in self.series:
                 if isinstance(s, FusedSeries):
                     self._csv_file.write(f"# {s.name} = average of {','.join(s.sources)}\n")
+                elif isinstance(s, MedianSeries):
+                    self._csv_file.write(f"# {s.name} = median of {s.source}\n")
             header = ["frame", "t"]
             for s in self.series:
-                header += [f"{s.name}_{c}" for c in ("valid", "x", "y", "score", "size", "z", "ms")]
+                header += [f"{s.name}_{c}" for c in ("valid", "x", "y", "score", "size", "z", "ms",
+                                                     "wall_x", "wall_height", "wall_out")]
                 header += [f"{s.name}_{m}" for m in s.metric_names]
             self._csv.writerow(header)
             log.info("Logging to %s", self.csv_path)
 
     # ------------------------------------------------------------------ per frame
+    def wall(self, m: Measurement):
+        if not m.valid or not m.z > 0:
+            return math.nan, math.nan, math.nan
+        w, h = self._frame_size
+        return wall_coords(m.x, m.y, m.z, w, h, self.focal, self.tilt, self.cam_height)
+
     def process(self, frame: np.ndarray, index: int, t: float) -> Dict[str, Measurement]:
+        self._frame_size = (frame.shape[1], frame.shape[0])
         results: Dict[str, Measurement] = {}
         for s in self.order:
-            if isinstance(s, FusedSeries) and not self._fusable(s):
+            if _derived(s) and not self._fusable(s):
                 m = Measurement()  # sources not on a common scale yet (see _align)
             else:
                 m = s.update(frame, results)
@@ -100,7 +117,9 @@ class HeadTest:
             self.rolling[s.name].push(z, m.size if m.valid else math.nan, m.ms)
             self.history_all[s.name].append(z)
             self.ms_all[s.name].append(m.ms)
-            row += [int(m.valid), _f(m.x), _f(m.y), _f(m.score), _f(m.size), _f(z), f"{m.ms:.2f}"]
+            wx, wh, wo = self.wall(m)
+            row += [int(m.valid), _f(m.x), _f(m.y), _f(m.score), _f(m.size), _f(z), f"{m.ms:.2f}",
+                    _f(wx), _f(wh), _f(wo)]
             row += [_f(m.metrics.get(k, math.nan)) for k in s.metric_names]
             if self.osc:
                 self._send_osc(s, m, z, frame.shape)
@@ -111,19 +130,19 @@ class HeadTest:
             self._align()
         return results
 
-    def _fusable(self, s: FusedSeries) -> bool:
+    def _fusable(self, s: Series) -> bool:
         return self._aligned or self._calibrated(s)
 
     def _calibrated(self, s: Series) -> bool:
-        if isinstance(s, FusedSeries):
+        if _derived(s):
             byname = {x.name: x for x in self.series}
-            return all(self.calib.measured.get(self.key(byname[n])) for n in s.sources if n in byname)
+            return all(self._calibrated(byname[n]) for n in s.sources if n in byname)
         return bool(self.calib.measured.get(self.key(s)))
 
     def z_of(self, s: Series, m: Measurement) -> float:
         if not m.valid:
             return math.nan
-        if isinstance(s, FusedSeries):  # already a distance; follows its sources' calibration
+        if _derived(s):  # already a distance; follows its sources' calibration
             return 1.0 / m.size if m.size > 0 else math.nan
         return self.calib.distance(self.key(s), m.size)
 
@@ -133,7 +152,7 @@ class HeadTest:
         series so their medians match: then the plot overlays and the cm noise
         figures are comparable. (Relative noise doesn't depend on this.)"""
         meds = {}
-        base = [s for s in self.series if not isinstance(s, FusedSeries)]
+        base = [s for s in self.series if not _derived(s)]
         for s in base:
             z = np.array(self.rolling[s.name].z, np.float64)
             z = z[np.isfinite(z)]
@@ -146,7 +165,7 @@ class HeadTest:
         ref = float(np.median(list(meds.values())))
         for s in self.series:
             key = self.key(s)
-            if s.name not in meds or self.calib.measured.get(key) or isinstance(s, FusedSeries):
+            if s.name not in meds or self.calib.measured.get(key) or _derived(s):
                 continue
             f = ref / meds[s.name]
             self.calib.k[key] *= f
@@ -161,7 +180,12 @@ class HeadTest:
         self.osc.send_message(f"{base}/valid", int(m.valid))
         if not m.valid:
             return
-        self.osc.send_message(f"{base}/z", float(z))
+        self.osc.send_message(f"{base}/z", float(z))  # depth along the camera axis
+        wx, wh, wo = self.wall(m)
+        if math.isfinite(wo):
+            self.osc.send_message(f"{base}/wall_x", float(wx))
+            self.osc.send_message(f"{base}/wall_height", float(wh))
+            self.osc.send_message(f"{base}/wall_out", float(wo))
         self.osc.send_message(f"{base}/u", float(m.x / w))
         self.osc.send_message(f"{base}/v", float(1 - m.y / h))  # TD-style: 0 at the bottom
         self.osc.send_message(f"{base}/size", float(m.size))
@@ -169,16 +193,26 @@ class HeadTest:
             if k in m.metrics:
                 self.osc.send_message(f"{base}/{k}", float(m.metrics[k]))
 
-    def calibrate(self) -> None:
+    def calibrate(self, label: str = "mid") -> None:
+        """Record a calibration point for every series: the median size over the
+        last stats_window frames, at the distance set for ``label``."""
+        d = self.calib_points[label]
         done = []
         for s in self.series:
-            if isinstance(s, FusedSeries):
+            if _derived(s):
                 continue
             sizes = list(self.rolling[s.name].size)[-self.stats_window:]
-            if self.calib.calibrate(self.key(s), sizes, self.calib_distance):
+            if self.calib.add_point(self.key(s), label, sizes, d):
                 done.append(s.name)
         self.calib.save()
-        log.info("Calibrated at %.2f m: %s", self.calib_distance, ", ".join(done) or "nothing (no detections)")
+        log.info("Calibration point %s at %.2f m: %s", label, d, ", ".join(done) or "nothing (no detections)")
+        for w in self.calib.warnings.values():
+            log.warning(w)
+        for s in self.series:
+            key = self.key(s)
+            if not _derived(s) and self.calib.measured.get(key):
+                log.info("  %-14s K=%.1f b=%.1f px  [%s]", s.name, self.calib.k[key], self.calib.b[key],
+                         self.calib.describe(key))
 
     def _log_stats(self) -> None:
         now = time.perf_counter()
@@ -235,14 +269,25 @@ class HeadTest:
             for (label, dx), v in zip(cols, vals):
                 _text(canvas, v, (x0 + dx, 100 + 24 * i), c, 0.45)
         y = 100 + 24 * len(self.series) + 16
-        if any(self._calibrated(s) for s in self.series):
-            note = f"* calibrated at {self.calib_distance:.2f} m (C key)"
+        first = next((s for s in self.series if not _derived(s)), None)
+        pts = self.calib.describe(self.key(first)) if first else ""
+        if pts:
+            note = f"* calibrated: {pts} m"
         elif self._aligned:
-            note = f"uncalibrated: series scaled to agree; press C at {self.calib_distance:.2f} m"
+            note = "uncalibrated: series scaled to agree"
         else:
-            note = f"uncalibrated (hfov {self.hfov:g}); press C standing at {self.calib_distance:.2f} m"
-        for line in (note, "rel = noise / distance: compare series with this", "spk = jumps over 6x the noise",
-                     "more: tools/analyze_headtest.py on the CSV"):
+            note = f"uncalibrated (hfov {self.hfov:g})"
+        cp = self.calib_points
+        best = next((s for s in reversed(self.series) if _derived(s)), first)
+        wall = ""
+        if best is not None and best.name in results:
+            wx, wh, wo = self.wall(results[best.name])
+            if math.isfinite(wo):
+                wall = f"{best.name}: x {wx:+.2f}  height {wh:.2f}  out {wo:.2f} m"
+        for line in (note, f"keys N/C/F record near {cp['near']:.2f} / mid {cp['mid']:.2f} / far {cp['far']:.2f} m, X clears",
+                     f"z = depth along camera axis; wall coords use tilt {self.tilt:.1f} deg ([ ]),",
+                     f"camera height {self.cam_height:.2f} m", wall,
+                     "rel = noise / distance: compare series with this", "spk = jumps over 6x the noise"):
             _text(canvas, line, (x0, y), (130, 130, 130), 0.42)
             y += 20
 
@@ -290,7 +335,22 @@ class HeadTest:
         if k in (ord("q"), 27):
             return False
         if k in (ord("c"), ord("C")):
-            self.calibrate()
+            self.calibrate("mid")
+        elif k in (ord("n"), ord("N")):
+            self.calibrate("near")
+        elif k in (ord("f"), ord("F")):
+            self.calibrate("far")
+        elif k in (ord("x"), ord("X")):
+            self.calib.clear()
+            self.calib.save()
+            self._aligned = False
+            for s in self.series:
+                if not _derived(s):
+                    self.calib.ensure_default(self.key(s), self.focal, REAL_SIZE[s.primary])
+            log.info("Calibration cleared")
+        elif k in (ord("["), ord("]")):
+            self.tilt += 0.5 if k == ord("]") else -0.5
+            log.info("tilt %.1f deg", self.tilt)
         elif k == ord(" "):
             self.paused = not self.paused
         elif k in (ord("r"), ord("R")):
@@ -394,6 +454,11 @@ class HeadTest:
             print(f"{s.name:<16}{s.primary:<8}{100 * valid.size / max(z.size, 1):6.1f}{med:9.2f}m"
                   f"{noise * 100:7.2f}cm{noise / med * 100 if med else math.nan:6.2f}%"
                   f"{spike_count(z, noise):8d}{np.mean(self.ms_all[s.name]):7.1f}")
+
+
+def _derived(s: Series) -> bool:
+    """Series computed from other series' distances (no size of their own to calibrate)."""
+    return isinstance(s, (FusedSeries, MedianSeries))
 
 
 def _dependency_order(series: List[Series]) -> List[Series]:

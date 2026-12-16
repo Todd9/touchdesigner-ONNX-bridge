@@ -183,3 +183,54 @@ def test_own_noise_separates_model_noise_from_shared_motion():
     own = ah.own_noise(diffs, list(diffs), related)
     for k, s in sig.items():
         assert math.sqrt(own[k]) == pytest.approx(s, rel=0.2)
+
+
+def test_two_point_calibration_removes_box_padding(tmp_path):
+    # a box that is K/Z + b pixels wide: one point can't fit it everywhere, two can
+    K, b = 300.0, 25.0
+    size_at = lambda z: K / z + b  # noqa: E731
+    cal = Calibration(tmp_path / "cal.json")
+    cal.add_point("s:w", "mid", [size_at(1.5)] * 20, 1.5)
+    assert cal.distance("s:w", size_at(1.5)) == pytest.approx(1.5)
+    assert cal.distance("s:w", size_at(2.7)) == pytest.approx(2.7, rel=0.1)
+    assert abs(cal.distance("s:w", size_at(2.7)) - 2.7) > 0.05  # single point is biased away from its distance
+    cal.add_point("s:w", "near", [size_at(0.9)] * 20, 0.9)
+    cal.add_point("s:w", "far", [size_at(2.4)] * 20, 2.4)
+    for z in (0.76, 1.2, 2.0, 2.74):
+        assert cal.distance("s:w", size_at(z)) == pytest.approx(z, rel=1e-6)
+    cal.save()
+    again = Calibration(tmp_path / "cal.json")
+    assert again.b["s:w"] == pytest.approx(b) and again.k["s:w"] == pytest.approx(K)
+    assert again.describe("s:w") == "near@0.90,mid@1.50,far@2.40"
+
+
+def test_wall_coords_tilt_and_height():
+    from onnx_bridge.headtest.stats import wall_coords
+    # level camera: depth is the distance out from the wall; image centre is lens height
+    x, h, out = wall_coords(960, 540, 2.0, 1920, 1080, 1000, 0.0, 2.13)
+    assert (x, h, out) == pytest.approx((0, 2.13, 2.0))
+    # tilted 15 deg down: a point on the axis at depth 2 is 2*sin15 below the lens, 2*cos15 out
+    x, h, out = wall_coords(960, 540, 2.0, 1920, 1080, 1000, 15.0, 2.13)
+    assert h == pytest.approx(2.13 - 2 * math.sin(math.radians(15)))
+    assert out == pytest.approx(2 * math.cos(math.radians(15)))
+    # right of centre in the image -> positive x
+    assert wall_coords(1460, 540, 2.0, 1920, 1080, 1000, 15.0, 2.13)[0] == pytest.approx(1.0)
+
+
+def test_median_series_removes_a_one_frame_spike():
+    from onnx_bridge.headtest.series import MedianSeries, Measurement
+    med = MedianSeries("fused_med", "fused", 5)
+    out = []
+    for z in [2.0, 2.0, 2.0, 3.5, 2.0, 2.0]:
+        m = med.update(None, {"fused": Measurement(valid=True, x=0, y=0, z=z)})
+        out.append(1 / m.size)
+    assert max(out) == pytest.approx(2.0)
+    assert not med.update(None, {"fused": Measurement()}).valid
+
+
+def test_bad_two_point_fit_falls_back_to_one_point(tmp_path):
+    cal = Calibration(tmp_path / "cal.json")
+    cal.add_point("s:w", "near", [300.0] * 20, 0.9)
+    cal.add_point("s:w", "far", [298.0] * 20, 2.4)  # didn't actually move
+    assert cal.b["s:w"] == 0.0 and "s:w" in cal.warnings
+    assert cal.k["s:w"] > 0

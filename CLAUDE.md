@@ -72,6 +72,23 @@ Working hypotheses being tested:
   `--yolo-anchor none`) still use the 1.5× switch. `HeadTest.order` runs
   series after the ones they depend on (anchor, 3DDFA source, fused sources);
   the display order stays as given.
+- **Calibration (`stats.Calibration`):** per series, size = K/z + b, fitted by
+  least squares in (1/z, size) from labelled points (`near`/`mid`/`far`, keys
+  N/C/F). One point gives b = 0. The sanity check (K > 0, |b| < 40% of the
+  smallest size, size ratio ≥ 1.2) falls back to one point and warns. The JSON
+  stores the raw points, and the fit is redone on load; old `{"k": …}` files
+  still load. z is depth along the optical axis (= horizontal distance when
+  the camera is level), the reason being that the user calibrates level and
+  then mounts tilted.
+- **Wall coordinates (`stats.wall_coords`):** pinhole (principal point =
+  image centre, f from `--hfov`) → camera xyz → rotate by `--tilt` (down) →
+  `(wall_x, wall_height = cam_height + up, wall_out)`. Computed for every
+  series, sent over OSC and logged to the CSV. Tilt can be changed live with
+  `[`/`]`. Not done yet: lens distortion, and a measured focal length.
+- **`fused_med` (`MedianSeries`):** running median of `fused` z (and x/y) over
+  `--median` frames (default 5). A gap empties the window. The user wants no
+  heavier filtering here; they filter in TouchDesigner. `_derived()` covers
+  fused + median for calibration, alignment and status.
 - **Fused:** geometric mean of the sources' calibrated z (`FusedSeries`). Its
   size is 1/z, so K stays 1, and it's skipped by calibration and alignment. It
   reports invalid until the sources share a scale (`HeadTest._fusable`). The
@@ -103,10 +120,19 @@ Before the target fix, YOLO kept locking onto clutter. From the cleanest run:
   Z source.
 - The user runs the camera at 30 fps on purpose (wider FOV).
 
+## Second live run (1.4–3.1 m, after the face anchor)
+
+Full-frame SCRFD was the best single model: 0.40% own noise, 0.9% drift.
+The SCRFD crop didn't beat it (640 px input is already enough out to 3 m),
+but averaging SCRFD + SCRFD crop + 3DDFA reached 0.26% own noise.
+`yolo_n_crop` was worse than `yolo_n` (0.81% vs 0.64%), so it was dropped from
+the defaults. The models disagreed by a few % depending on distance (YOLO
+reads 5–10% close at 2–3 m), which is what two-point calibration addresses.
+
 ## Verified so far (Linux, CPU only)
 
 Exports, all decoders (checked visually on 3DDFA_V2's `emma.jpg`), CSV and
-analyzer (on 3DDFA_V2's `214.avi`), preview rendering, and 24 pytest tests.
+analyzer (on 3DDFA_V2's `214.avi`), preview rendering, and 28 pytest tests.
 The first version also ran on the user's Windows/CUDA machine with a live
 camera, and so did the fused series, stable crop and 1.5× switch (which is
 how the chair problem showed up). The face anchor has only been tested here,
@@ -116,6 +142,7 @@ on `214.avi`.
 
 - Optical-flow (KLT) scale on the head crop, combined with the detector scale
   through a complementary filter (flow for fast changes, detector for absolute).
-- Kalman filter in 1/R, with the 15° tilt correction, giving wall-space XYZ.
-- Median/Hampel filter before OneEuro to remove spikes.
+- Fallback Z from YOLO's head width while the face is lost, scaled by a
+  ratio learned while both were visible.
+- Filtering beyond the 5-frame median stays in TouchDesigner (user's choice).
 - Feed RVM's matte in (head width from the matte, or masking the input).

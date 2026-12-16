@@ -43,9 +43,10 @@ def load(path: Path):
     with open(path, newline="") as f:
         lines = f.readlines()
     for line in lines:
-        if line.startswith("# ") and " = average of " in line:
-            name, srcs = line[2:].strip().split(" = average of ")
-            fused_sources[name] = srcs.split(",")
+        for how in (" = average of ", " = median of "):
+            if line.startswith("# ") and how in line:
+                name, srcs = line[2:].strip().split(how)
+                fused_sources[name] = srcs.split(",")
     rows = list(csv.reader(l for l in lines if not l.startswith("#")))
     header, body = rows[0], rows[1:]
     cols = {}
@@ -181,9 +182,17 @@ def main() -> int:
     primaries = [p for p in primaries if p in tracks]
     fused = [s for s in series if f"{s}_inv" in cols]
     related = {l: {x for x in labels if x.split(":")[0] == l.split(":")[0]} for l in labels}
+    def expand(name, seen=()):
+        out = set()
+        for x in fused_sources.get(name) or [y for y in series if y != name]:
+            out.add(x)
+            if x in fused_sources and x not in seen:
+                out |= expand(x, seen + (name,))
+        return out
+
     for f in fused:
-        # a fused series shares noise with its sources (all of them if the CSV doesn't say which)
-        srcs = fused_sources.get(f) or [x for x in series if x != f]
+        # a derived series shares noise with its sources (all of them if the CSV doesn't say which)
+        srcs = expand(f) | set(fused)
         members = {x for x in labels if x.split(":")[0] in srcs}
         for l in labels:
             if l.split(":")[0] == f:

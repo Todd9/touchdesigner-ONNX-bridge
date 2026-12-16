@@ -293,3 +293,40 @@ class FusedSeries(Series):
                         score=float(len(ms)))
         m.metrics = {"inv": 1.0 / z, "n": float(len(ms))}
         return m
+
+
+class MedianSeries(Series):
+    """Running median of another series' distance over the last ``n`` frames.
+
+    Removes single-frame spikes without smoothing out real motion (it adds
+    (n - 1) / 2 frames of delay: 2 frames, 67 ms, for n = 5 at 30 fps). Any
+    heavier filtering is left to TouchDesigner.
+    """
+
+    kind = "median"
+    metric_names = ["inv"]
+
+    def __init__(self, name: str, source: str, n: int = 5):
+        super().__init__(name, "inv")
+        self.source = source
+        self.sources = [source]  # for dependency ordering / calibration status
+        self.n = n
+        self._z: List[float] = []
+        self._xy: List[tuple] = []
+
+    def reset(self) -> None:
+        super().reset()
+        self._z, self._xy = [], []
+
+    def _measure(self, frame, results) -> Measurement:
+        src = results.get(self.source)
+        if src is None or not src.valid or not src.z > 0:
+            self._z, self._xy = [], []  # a gap restarts the window: no stale values
+            return Measurement()
+        self._z = (self._z + [src.z])[-self.n:]
+        self._xy = (self._xy + [(src.x, src.y)])[-self.n:]
+        z = float(np.median(self._z))
+        x, y = (float(np.median([p[0] for p in self._xy])), float(np.median([p[1] for p in self._xy])))
+        m = Measurement(valid=True, x=x, y=y, score=src.score)
+        m.metrics = {"inv": 1.0 / z}
+        return m

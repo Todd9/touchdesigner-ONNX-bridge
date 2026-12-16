@@ -18,12 +18,13 @@ SERIES_HELP = """series (comma separated, optional :metric suffix to pick the li
   scrfd10g, scrfd10g_crop SCRFD-10GF (bigger, one-time 290 MB download)
   tddfa                   3DDFA_V2 scale, tracking its own crop (seeded by scrfd_crop)
   tddfa_box               3DDFA_V2 scale, cropped from the scrfd_crop box every frame
-  fused                   geometric mean of other series' distances (--fuse, default scrfd,scrfd_crop)
+  fused                   geometric mean of other series' distances (--fuse, default scrfd,scrfd_crop,tddfa)
+  fused_med               running median of fused over --median frames (default 5)
 metrics: YOLO w|h|wh, SCRFD w|h|wh|iod|kps, 3DDFA scale. All are logged to the CSV
 regardless; the suffix only picks what the live plot shows. e.g. scrfd_crop:iod
 """
 
-DEFAULT_SERIES = "yolo_n,yolo_n_crop,scrfd,scrfd_crop,tddfa,fused"
+DEFAULT_SERIES = "yolo_n,scrfd,scrfd_crop,tddfa,fused,fused_med"
 
 
 def parse_mode(text: str):
@@ -36,18 +37,23 @@ def parse_mode(text: str):
 def build_series(spec: str, model_dir: Path, providers, args):
     from ..models import ensure
     from .detectors import Scrfd, Tddfa, YoloHead
-    from .series import DetectorSeries, FusedSeries, TddfaSeries
+    from .series import DetectorSeries, FusedSeries, MedianSeries, TddfaSeries
 
     items = [s.strip() for s in spec.split(",") if s.strip()]
     names = [i.split(":")[0] for i in items]
     fuse = [f.strip() for f in args.fuse.split(",") if f.strip()]
+    if "fused_med" in names and "fused" not in names:
+        items.insert(names.index("fused_med"), "fused")
+        names = [i.split(":")[0] for i in items]
     if "fused" in names:
         # sources must run before the fused series
-        items = [i for i in items if i.split(":")[0] != "fused"]
+        items = [i for i in items if i.split(":")[0] not in ("fused", "fused_med")]
         for f in fuse:
             if f not in [i.split(":")[0] for i in items]:
                 items.append(f)
         items.append("fused")
+        if "fused_med" in names:
+            items.append("fused_med")
         names = [i.split(":")[0] for i in items]
     if any(n.startswith("tddfa") for n in names) and "scrfd_crop" not in names:
         items.insert(0, "scrfd_crop")  # 3DDFA needs a face box to start from
@@ -83,6 +89,8 @@ def build_series(spec: str, model_dir: Path, providers, args):
             out.append(DetectorSeries(name, det(base), crop, metric or "w", args.crop_mult))
         elif name == "fused":
             out.append(FusedSeries("fused", fuse))
+        elif name == "fused_med":
+            out.append(MedianSeries("fused_med", "fused", args.median))
         elif name in ("tddfa", "tddfa_box"):
             out.append(TddfaSeries(name, det("tddfa"), "scrfd_crop", "box" if name == "tddfa_box" else "track",
                                    metric or "scale"))
@@ -110,13 +118,18 @@ def main(argv=None) -> int:
     mdl.add_argument("--cpu", action="store_true", help="run on the CPU instead of CUDA")
     mdl.add_argument("--conf", type=float, default=0.35, help="YOLO score threshold")
     mdl.add_argument("--scrfd-size", type=int, default=640, help="SCRFD input size (default 640)")
-    mdl.add_argument("--fuse", default="scrfd,scrfd_crop", help="series averaged by 'fused' (default %(default)s)")
+    mdl.add_argument("--fuse", default="scrfd,scrfd_crop,tddfa", help="series averaged by 'fused' (default %(default)s)")
+    mdl.add_argument("--median", type=int, default=5, help="frames in fused_med's running median (default 5)")
     mdl.add_argument("--yolo-anchor", default="auto",
                      help="face series that picks YOLO's head box (auto = first SCRFD series, or none)")
     mdl.add_argument("--crop-mult", type=float, default=3.0, help="crop side = this x the last box (default 3)")
     out = ap.add_argument_group("distance and output")
     out.add_argument("--hfov", type=float, default=78.0, help="camera horizontal FOV, degrees (until calibrated)")
-    out.add_argument("--calib-distance", type=float, default=1.5, help="distance in metres used by the C key")
+    out.add_argument("--calib-near", type=float, default=0.9, help="metres, N key (default 0.9 = about 3 ft)")
+    out.add_argument("--calib-distance", type=float, default=1.5, help="metres, C key (default 1.5)")
+    out.add_argument("--calib-far", type=float, default=2.4, help="metres, F key (default 2.4 = about 8 ft)")
+    out.add_argument("--tilt", type=float, default=15.0, help="camera tilt down, degrees (default 15; [ ] keys adjust)")
+    out.add_argument("--cam-height", type=float, default=2.13, help="lens height above the floor, metres (default 2.13 = 7 ft)")
     out.add_argument("--calib-file", type=Path, help="calibration JSON (default: next to the model folder)")
     out.add_argument("--csv", type=Path, help="CSV log path (default: headtest_runs/<time>_<source>.csv)")
     out.add_argument("--no-csv", action="store_true")
@@ -159,7 +172,8 @@ def main(argv=None) -> int:
     host, _, port = args.osc.rpartition(":")
     HeadTest(series, camera=cam, source=args.source or "", hfov=args.hfov,
              calib_path=args.calib_file or args.models.parent / "headtest_calibration.json",
-             calib_distance=args.calib_distance, csv_path=csv_path,
+             calib_distance=args.calib_distance, calib_near=args.calib_near, calib_far=args.calib_far,
+             tilt=args.tilt, cam_height=args.cam_height, csv_path=csv_path,
              osc_target=None if args.no_osc else (host or "127.0.0.1", int(port)),
              preview=not args.no_preview, stats_window=args.stats_window).run()
     return 0

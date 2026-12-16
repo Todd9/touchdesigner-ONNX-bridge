@@ -23,7 +23,11 @@ analysis.
 | `scrfd`, `scrfd10g` | InsightFace SCRFD 0.5GF / 10GF | Face box + 5 keypoints (eyes, nose, mouth corners) |
 | `tddfa` | 3DDFA_V2 (MobileNet-V1) | Scale of a fitted 3D face model, plus yaw/pitch/roll |
 | `…_crop` | same models | Runs on a full-resolution crop around the head instead of the whole frame, so the head covers many more of the model's input pixels |
-| `fused` | none (0 ms) | Geometric mean of other series' distances (`--fuse`, default `scrfd,scrfd_crop`). Their noise is mostly independent, so averaging cuts it |
+| `fused` | none (0 ms) | Geometric mean of other series' distances (`--fuse`, default `scrfd,scrfd_crop,tddfa`). Their noise is mostly independent, so averaging cuts it |
+| `fused_med` | none | Running median of `fused` over 5 frames (`--median`). Removes one-frame spikes and adds 2 frames of delay; nothing heavier, so filtering stays in TouchDesigner |
+
+Default: `yolo_n,scrfd,scrfd_crop,tddfa,fused,fused_med`. `yolo_n_crop` is still
+available, but it tested worse than plain YOLO.
 
 `tddfa` tracks its own crop from frame to frame, starting from `scrfd_crop`'s
 box. `tddfa_box` instead crops from the SCRFD box every frame, which is how
@@ -94,15 +98,41 @@ crop regions), a live table, and a scrolling plot of distance per series.
 
 | Key | Action |
 |---|---|
-| `C` | Calibrate: stand at `--calib-distance` (default 1.5 m) and press C. Saved for later runs |
+| `N` / `C` / `F` | Record a calibration point while standing at the near / mid / far distance (`--calib-near 0.9`, `--calib-distance 1.5`, `--calib-far 2.4` m). Saved for later runs |
+| `X` | Clear the calibration |
+| `[` / `]` | Tilt −/+ 0.5° (start value `--tilt`, default 15) |
 | `space` | Pause |
 | `1`–`8` | Show/hide a series |
 | `R` | Reset tracking and the plot |
 | `Q` / `Esc` | Quit (prints a whole-run summary) |
 
-Until you calibrate, the series are scaled to agree with each other, so the
-plot overlays and the cm figures are comparable. Absolute distance only
-becomes meaningful after `C`.
+#### Calibration and what "distance" means
+
+A face's size in the image depends on its **depth along the camera's axis**.
+That's the `z` the tool reports. With the camera level, depth is exactly the
+horizontal distance from the lens plane (the wall) to the face, whatever the
+person's height. So:
+
+1. **Calibrate with the camera level.** Stand with your face at the near mark
+   and press `N`, then at the far mark and press `F`, measuring along the floor
+   from the wall to your face. `C` (mid) adds a third point if you like.
+2. Each series fits **size = K / z + b**. The `b` term is the part of a box that
+   doesn't scale with distance (padding, hair), which is why single-point
+   calibration made the models disagree by a few percent at other distances.
+   With one point, b = 0. If the points don't fit (recorded without moving, or
+   the wrong target), the tool logs a warning and falls back to one point.
+3. **Mount the camera at its real angle** and set `--tilt` (degrees down) and
+   `--cam-height` (lens height above the floor, metres). The calibration
+   doesn't change. Wall coordinates come from depth + pixel position + tilt:
+   - `wall_x`: metres to the camera's right
+   - `wall_height`: head height above the floor
+   - `wall_out`: horizontal distance out from the wall, which is what the
+     frustum and the door trigger want
+
+   They also use the focal length from `--hfov` (horizontal field of view,
+   default 78°), so set that to the camera's real value. A wrong tilt shows up
+   as `wall_height` changing when you walk toward the wall; adjust with `[`/`]`
+   until it doesn't.
 
 **Table columns:** `noise` is frame-to-frame jitter in cm (a robust estimate
 that ignores slow real movement). `rel` is noise as a percentage of distance,
@@ -145,11 +175,12 @@ value:
 | Address | Value |
 |---|---|
 | `/headtest/<series>/valid` | 1 when detected this frame |
-| `/headtest/<series>/z` | distance, metres |
+| `/headtest/<series>/z` | depth along the camera axis, metres |
+| `/headtest/<series>/wall_x`, `/wall_height`, `/wall_out` | wall coordinates, metres (see Calibration) |
 | `/headtest/<series>/u`, `/v` | head centre, 0–1 (v = 0 at the bottom) |
 | `/headtest/<series>/size` | size metric, pixels |
 | `/headtest/tddfa/yaw`, `/pitch`, `/roll` | degrees |
-| `/headtest/fused/z` | the averaged distance |
+| `/headtest/fused_med/wall_out` etc. | the averaged, de-spiked result: the one to drive things with |
 
 That lets you test filters (Lag, Filter, your OneEuro) on each series inside TD.
 

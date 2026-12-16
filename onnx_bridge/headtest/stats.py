@@ -11,7 +11,7 @@ import json
 import math
 from collections import deque
 from pathlib import Path
-from typing import Dict, Iterable, Optional
+from typing import Dict, Iterable, Optional, Tuple
 
 import numpy as np
 
@@ -41,42 +41,118 @@ def spike_count(values: Iterable[float], noise: float, k: float = 6.0) -> int:
 
 
 class Calibration:
-    """Distance = K / size_px per series. K defaults to focal * real size and is
-    replaced by a measurement when you calibrate at a known distance."""
+    """Distance from apparent size, per series.
+
+    Model: size = K / Z + b, i.e. Z = K / (size - b). ``b`` (pixels) is the part
+    of a box that doesn't scale with distance (padding, hair). One calibration
+    point fixes K with b = 0. Two or more points (near and far) fit both, which
+    removes the distance-dependent bias seen between models.
+
+    Z is depth along the camera's optical axis: with the camera level, that is
+    the horizontal distance from the lens plane (the wall) to the face.
+
+    Before any point is recorded, K = focal * guessed real size, b = 0.
+    """
 
     def __init__(self, path: Optional[Path] = None):
         self.path = path
         self.k: Dict[str, float] = {}
+        self.b: Dict[str, float] = {}
+        self.points: Dict[str, Dict[str, list]] = {}  # key -> label -> [distance_m, size_px]
         self.measured: Dict[str, bool] = {}
+        self.warnings: Dict[str, str] = {}
         if path and path.exists():
             data = json.loads(path.read_text())
-            self.k = {s: float(v) for s, v in data.get("k", {}).items()}
-            self.measured = {s: True for s in self.k}
+            self.points = {k: {lbl: list(v) for lbl, v in pts.items()} for k, pts in data.get("points", {}).items()}
+            for key in self.points:
+                self._fit(key)
+            for key, k in data.get("k", {}).items():  # older single-point files
+                if key not in self.points:
+                    self.k[key], self.b[key], self.measured[key] = float(k), 0.0, True
 
     def ensure_default(self, key: str, focal: float, real_size: float) -> None:
         if key not in self.k:
             self.k[key] = focal * real_size
+            self.b[key] = 0.0
             self.measured[key] = False
 
     def distance(self, key: str, size: float) -> float:
         k = self.k.get(key)
         if not k or not size > 0:
             return math.nan
-        return k / size
+        d = size - self.b.get(key, 0.0)
+        return k / d if d > 0 else math.nan
 
-    def calibrate(self, key: str, sizes: Iterable[float], distance_m: float) -> bool:
+    def add_point(self, key: str, label: str, sizes: Iterable[float], distance_m: float) -> bool:
         s = np.asarray([x for x in sizes if x > 0 and math.isfinite(x)])
         if s.size < 10:
             return False
-        self.k[key] = float(np.median(s)) * distance_m
-        self.measured[key] = True
+        self.points.setdefault(key, {})[label] = [float(distance_m), float(np.median(s))]
+        self._fit(key)
         return True
+
+    # kept for callers of the single-point API
+    def calibrate(self, key: str, sizes: Iterable[float], distance_m: float) -> bool:
+        return self.add_point(key, "mid", sizes, distance_m)
+
+    def _fit(self, key: str) -> None:
+        pts = list(self.points.get(key, {}).values())
+        if not pts:
+            return
+        if len(pts) == 1:
+            d, size = pts[0]
+            self.k[key], self.b[key] = size * d, 0.0
+        else:
+            inv = np.array([1.0 / d for d, _ in pts])
+            size = np.array([sz for _, sz in pts])
+            K, b = np.polyfit(inv, size, 1)  # size = K * (1/Z) + b
+            # Sanity: farther must look smaller, and the fixed part can't be a
+            # big share of the box. Otherwise (points recorded without moving,
+            # a wrong target, distances swapped) use the single-point K instead.
+            if K <= 0 or abs(b) > 0.4 * size.min() or (size.max() / size.min()) < 1.2:
+                self.warnings[key] = (f"{key}: {self.describe(key)} sizes {', '.join(f'{x:.0f}' for x in size)} px "
+                                      f"don't fit size = K/Z + b; using one-point calibration")
+                K, b = float(np.median(size / inv)), 0.0
+            else:
+                self.warnings.pop(key, None)
+            self.k[key], self.b[key] = float(K), float(b)
+        self.measured[key] = True
+
+    def describe(self, key: str) -> str:
+        pts = self.points.get(key, {})
+        return ",".join(f"{lbl}@{d:.2f}" for lbl, (d, _) in sorted(pts.items(), key=lambda kv: kv[1][0]))
+
+    def clear(self) -> None:
+        self.points.clear()
+        self.warnings.clear()
+        for key in list(self.measured):
+            self.measured[key] = False
+        self.k.clear()
+        self.b.clear()
 
     def save(self) -> None:
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            measured = {s: k for s, k in self.k.items() if self.measured.get(s)}
-            self.path.write_text(json.dumps({"k": measured}, indent=2))
+            fits = {key: {"K": self.k[key], "b": self.b[key]} for key in self.points if key in self.k}
+            self.path.write_text(json.dumps({"points": self.points, "fit": fits}, indent=2))
+
+
+def wall_coords(u: float, v: float, depth: float, width: int, height: int, focal: float,
+                tilt_deg: float, cam_height: float) -> Tuple[float, float, float]:
+    """Camera pixel + depth along the optical axis -> wall coordinates (metres).
+
+    Camera at the origin of the wall, tilted down by ``tilt_deg``, principal
+    point at the image centre. Returns (x, height, out):
+      x       to the camera's right (the viewer's left when facing the wall)
+      height  above the floor (cam_height + offset from the lens)
+      out     horizontal distance out from the wall
+    """
+    xc = (u - width / 2) * depth / focal
+    yc = (v - height / 2) * depth / focal  # image y points down
+    t = math.radians(tilt_deg)
+    up = -yc * math.cos(t) - depth * math.sin(t)
+    out = -yc * math.sin(t) + depth * math.cos(t)
+    return xc, cam_height + up, out
 
 
 class Rolling:
