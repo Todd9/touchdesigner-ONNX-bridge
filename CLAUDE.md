@@ -168,8 +168,10 @@ camera. Uses `cv2_enumerate_cameras`. DirectShow is the default backend
   the same frame (`is` identity) and region. Checked on 214.avi: full-frame
   boxes identical, crop boxes median 0.12 px different, same jitter, half the
   SCRFD calls. Logged as `scrfd_batch`; the per-series SCRFD ms are then cache
-  lookups. Not yet measured on the GPU. Next options: drop `scrfd` from
-  `fuse`, or threads.
+  lookups. **Measured on the 3090 Ti (matting off): scrfd_batch ~13.6 ms
+  (was ~28 for two calls), tddfa 2.0, yolo_n 2.8 → head ~18.7 ms, 31–33 fps.**
+  Per-call overhead dominates these small models, so batching is the lever.
+  Next options if needed: drop `scrfd` from `fuse`, or threads.
 - Before calibration the models' K values are scaled to agree (`_align`); the
   fused output waits for that (~20 frames). Calibrating resets the learned
   YOLO ratio (it was in the old scale).
