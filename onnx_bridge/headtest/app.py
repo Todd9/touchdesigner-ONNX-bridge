@@ -35,6 +35,7 @@ class HeadTest:
                  csv_path: Optional[Path] = None, osc_target: Optional[tuple] = None, preview: bool = True,
                  history: int = 600, stats_window: int = 60):
         self.series = series
+        self.order = _dependency_order(series)  # display order stays as given
         self.camera = camera
         self.source = source
         self.hfov = hfov
@@ -85,7 +86,7 @@ class HeadTest:
     # ------------------------------------------------------------------ per frame
     def process(self, frame: np.ndarray, index: int, t: float) -> Dict[str, Measurement]:
         results: Dict[str, Measurement] = {}
-        for s in self.series:
+        for s in self.order:
             if isinstance(s, FusedSeries) and not self._fusable(s):
                 m = Measurement()  # sources not on a common scale yet (see _align)
             else:
@@ -393,6 +394,24 @@ class HeadTest:
             print(f"{s.name:<16}{s.primary:<8}{100 * valid.size / max(z.size, 1):6.1f}{med:9.2f}m"
                   f"{noise * 100:7.2f}cm{noise / med * 100 if med else math.nan:6.2f}%"
                   f"{spike_count(z, noise):8d}{np.mean(self.ms_all[s.name]):7.1f}")
+
+
+def _dependency_order(series: List[Series]) -> List[Series]:
+    """Run each series after the ones it reads from (anchor face, 3DDFA source, fused sources)."""
+    names = {s.name for s in series}
+
+    def deps(s):
+        d = [getattr(s, "anchor", None), getattr(s, "source", None)] + list(getattr(s, "sources", []))
+        return {x for x in d if x and x in names}
+
+    done, out, pending = set(), [], list(series)
+    while pending:
+        ready = [s for s in pending if deps(s) <= done] or pending[:1]  # (cycle: just go)
+        for s in ready:
+            out.append(s)
+            done.add(s.name)
+            pending.remove(s)
+    return out
 
 
 def _f(v: float) -> str:

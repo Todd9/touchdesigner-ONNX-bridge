@@ -68,12 +68,17 @@ def build_series(spec: str, model_dir: Path, providers, args):
                                    ensure("tddfa_param_mean_std.npz", model_dir), providers)
         return cache[key]
 
+    if args.yolo_anchor == "auto":
+        present = [i.split(":")[0] for i in items]
+        anchor = next((f for f in ("scrfd_crop", "scrfd", "scrfd10g_crop", "scrfd10g") if f in present), None)
+    else:
+        anchor = None if args.yolo_anchor == "none" else args.yolo_anchor
     out = []
     for item in items:
         name, _, metric = item.partition(":")
         base, crop = (name[:-5], True) if name.endswith("_crop") else (name, False)
         if base in ("yolo_n", "yolo_m"):
-            out.append(DetectorSeries(name, det(base), crop, metric or "w", args.crop_mult))
+            out.append(DetectorSeries(name, det(base), crop, metric or "w", args.crop_mult, anchor=anchor))
         elif base in ("scrfd", "scrfd10g"):
             out.append(DetectorSeries(name, det(base), crop, metric or "w", args.crop_mult))
         elif name == "fused":
@@ -106,6 +111,8 @@ def main(argv=None) -> int:
     mdl.add_argument("--conf", type=float, default=0.35, help="YOLO score threshold")
     mdl.add_argument("--scrfd-size", type=int, default=640, help="SCRFD input size (default 640)")
     mdl.add_argument("--fuse", default="scrfd,scrfd_crop", help="series averaged by 'fused' (default %(default)s)")
+    mdl.add_argument("--yolo-anchor", default="auto",
+                     help="face series that picks YOLO's head box (auto = first SCRFD series, or none)")
     mdl.add_argument("--crop-mult", type=float, default=3.0, help="crop side = this x the last box (default 3)")
     out = ap.add_argument_group("distance and output")
     out.add_argument("--hfov", type=float, default=78.0, help="camera horizontal FOV, degrees (until calibrated)")

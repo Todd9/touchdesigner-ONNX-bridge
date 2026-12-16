@@ -29,9 +29,12 @@ analysis.
 box. `tddfa_box` instead crops from the SCRFD box every frame, which is how
 3DDFA_V2's own demo works.
 
-**Tracking:** each series follows the biggest head in view. It keeps the head
-it's already tracking, but switches when another detection is at least 1.5×
-larger, so it can't get stuck on a false detection. Crop mode:
+**Tracking:** YOLO's head box is chosen by the face detector. When SCRFD sees
+a face, YOLO uses the tightest head box containing that face, so a chair back
+or shelf clutter that looks like a head is ignored. When no face is visible
+(the person turned away), YOLO keeps following the box it had. Turn this off
+with `--yolo-anchor none`. The SCRFD series follow the face they already
+have, and switch to a face at least 1.5× larger. Crop mode:
 - the crop stays put until the head nears its edge or changes size a lot
   (a crop that followed the box every frame made YOLO flip between two box
   sizes)

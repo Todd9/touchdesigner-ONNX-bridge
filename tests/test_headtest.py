@@ -77,6 +77,25 @@ def test_pick_target_follows_track_but_switches_to_a_clearly_bigger_head():
     assert pick_target([], None) is None
 
 
+def test_pick_target_anchored_to_a_face_ignores_the_bigger_chair():
+    chair = Detection(np.array([0, 300, 300, 600], np.float32), 0.6)
+    head = Detection(np.array([400, 100, 560, 300], np.float32), 0.9)
+    face = np.array([430, 150, 530, 280], np.float32)
+    assert pick_target([chair, head], None, None, face) is head
+    assert pick_target([chair], None, None, face) is None  # no head around the face: no answer
+    # no face visible: keep tracking the head, don't jump to the bigger chair
+    assert pick_target([chair, head], head.box, None) is head
+
+
+def test_dependency_order_runs_sources_first():
+    from types import SimpleNamespace as NS
+    from onnx_bridge.headtest.app import _dependency_order
+    a = NS(name="yolo_n", anchor="scrfd_crop")
+    b = NS(name="scrfd_crop")
+    c = NS(name="fused", sources=["scrfd_crop", "yolo_n"])
+    assert [s.name for s in _dependency_order([a, c, b])] == ["scrfd_crop", "yolo_n", "fused"]
+
+
 def test_fused_series_geometric_mean_of_valid_sources():
     from onnx_bridge.headtest.series import FusedSeries, Measurement
     f = FusedSeries("fused", ["a", "b", "c"])
@@ -100,7 +119,7 @@ def test_detector_series_metrics_with_keypoints():
     s.metric_names = ["w", "h", "wh", "iod", "kps"]
     s.name, s.primary, s.kind = "scrfd", "iod", "face"
     s.detector, s.crop, s.crop_mult, s.crop_min = FakeScrfd(), False, 3.0, 320
-    s.full_every, s.max_jump, s._frames_since_full = 15, 1.8, 0
+    s.full_every, s.max_jump, s._frames_since_full, s._roi, s.anchor = 15, 1.8, 0, None, None
     from onnx_bridge.headtest.series import Measurement
     s.last = Measurement()
     m = s.update(np.zeros((480, 640, 3), np.uint8), {})

@@ -61,9 +61,17 @@ Working hypotheses being tested:
   but only to re-target; the measurement still comes from the crop, because
   mixing input scales made a step every 15 frames. An area jump of more than
   1.8× in a frame, or no detection, falls back to full frame for that frame.
-- **Target:** `pick_target` keeps the IoU-matched box but switches to any
-  detection ≥1.5× its area. Without that, the first live runs locked onto
-  shelf clutter after a one-frame miss and stayed there.
+- **Target:** YOLO series are anchored to a face series (`--yolo-anchor auto`,
+  meaning the first SCRFD series). With a face this frame, `pick_target`
+  returns the tightest head box containing the face's centre, or nothing; if
+  the tracked box doesn't contain the face, it re-searches the full frame.
+  Without a face, it keeps the IoU-matched box and never switches on size.
+  History: plain IoU tracking locked onto shelf clutter after a one-frame miss.
+  The next fix (switch to any box ≥1.5× bigger) then picked a chair back,
+  which was bigger than the head. Unanchored series (SCRFD, or YOLO with
+  `--yolo-anchor none`) still use the 1.5× switch. `HeadTest.order` runs
+  series after the ones they depend on (anchor, 3DDFA source, fused sources);
+  the display order stays as given.
 - **Fused:** geometric mean of the sources' calibrated z (`FusedSeries`). Its
   size is 1/z, so K stays 1, and it's skipped by calibration and alignment. It
   reports invalid until the sources share a scale (`HeadTest._fusable`). The
@@ -98,10 +106,11 @@ Before the target fix, YOLO kept locking onto clutter. From the cleanest run:
 ## Verified so far (Linux, CPU only)
 
 Exports, all decoders (checked visually on 3DDFA_V2's `emma.jpg`), CSV and
-analyzer (on 3DDFA_V2's `214.avi`), preview rendering, and 22 pytest tests.
+analyzer (on 3DDFA_V2's `214.avi`), preview rendering, and 24 pytest tests.
 The first version also ran on the user's Windows/CUDA machine with a live
-camera. The target fix, stable crop and fused series have only been tested
-here, on `214.avi`.
+camera, and so did the fused series, stable crop and 1.5× switch (which is
+how the chair problem showed up). The face anchor has only been tested here,
+on `214.avi`.
 
 ## Next ideas (from the design discussion)
 

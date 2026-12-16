@@ -98,32 +98,45 @@ def _roi_still_fits(roi: np.ndarray, box: np.ndarray, mult: float, min_side: flo
             box[1] > roi[1] + margin and box[3] < roi[3] - margin)
 
 
-def pick_target(dets: List[Detection], prev: Optional[np.ndarray], switch_ratio: float = 1.5) -> Optional[Detection]:
-    """The viewer is the biggest head in view.
+def pick_target(dets: List[Detection], prev: Optional[np.ndarray], switch_ratio: Optional[float] = 1.5,
+                face: Optional[np.ndarray] = None) -> Optional[Detection]:
+    """Choose the viewer's head among this frame's detections.
 
-    Keep following last frame's box (so two similar heads don't make it flip),
-    but switch whenever another detection is clearly bigger. Without the
-    switch, a false detection picked up during a one-frame miss (the shelf
-    clutter in the first live runs) was followed for good.
+    face given (a face detector's box this frame): the tightest box that
+      contains the face's centre, or None. A chair back or a shelf can look
+      like a head to YOLO, but it never has a face in it.
+    otherwise: keep following last frame's box. With ``switch_ratio``, switch
+      to any detection that much bigger; without it, only re-pick (the
+      largest) when the track is lost.
     """
     if not dets:
         return None
+    if face is not None:
+        fx, fy = (face[0] + face[2]) / 2, (face[1] + face[3]) / 2
+        holders = [d for d in dets if d.box[0] <= fx <= d.box[2] and d.box[1] <= fy <= d.box[3]]
+        return min(holders, key=lambda d: d.w * d.h) if holders else None
     largest = max(dets, key=lambda d: d.w * d.h)
     if prev is not None:
         overlaps = iou(prev, np.stack([d.box for d in dets]))
         best = int(np.argmax(overlaps))
         if overlaps[best] > 0.3:
             tracked = dets[best]
-            if largest.w * largest.h < switch_ratio * tracked.w * tracked.h:
+            if switch_ratio is None or largest.w * largest.h < switch_ratio * tracked.w * tracked.h:
                 return tracked
     return largest
+
+
+def _contains(box: np.ndarray, other: np.ndarray) -> bool:
+    cx, cy = (other[0] + other[2]) / 2, (other[1] + other[3]) / 2
+    return bool(box[0] <= cx <= box[2] and box[1] <= cy <= box[3])
 
 
 class DetectorSeries(Series):
     """YOLO head or SCRFD face boxes, full frame or cropped around the last box."""
 
     def __init__(self, name: str, detector, crop: bool = False, primary: str = "w",
-                 crop_mult: float = 3.0, crop_min: float = 320.0, full_every: int = 15):
+                 crop_mult: float = 3.0, crop_min: float = 320.0, full_every: int = 15,
+                 anchor: Optional[str] = None):
         self.kind = "head" if isinstance(detector, YoloHead) else "face"
         self.metric_names = ["w", "h", "wh"] + (["iod", "kps"] if isinstance(detector, Scrfd) else [])
         super().__init__(name, primary)
@@ -137,6 +150,9 @@ class DetectorSeries(Series):
         self.max_jump = 1.8  # area ratio per frame that counts as a glitch
         self._frames_since_full = 0
         self._roi: Optional[np.ndarray] = None
+        # Name of a face series whose box picks which head box is the viewer
+        # (see pick_target). Must run before this series.
+        self.anchor = anchor
 
     def _stable_roi(self, box: np.ndarray, fw: int, fh: int) -> np.ndarray:
         """The crop stays put until the head nears its edge or changes size a
@@ -159,6 +175,14 @@ class DetectorSeries(Series):
     def _measure(self, frame, results) -> Measurement:
         fh, fw = frame.shape[:2]
         prev = self.last.box if self.last.valid else None
+        face = None
+        if self.anchor and self.anchor in results and results[self.anchor].valid:
+            face = results[self.anchor].box
+        # anchored: never switch on size alone (the chair problem); a visible face decides
+        switch = None if self.anchor else 1.5
+        if face is not None and prev is not None and not _contains(prev, face):
+            prev = None  # tracking the wrong thing: search the whole frame for the face's head
+            self._roi = None
         roi = None
         dets: List[Detection] = []
         self._frames_since_full += 1
@@ -167,23 +191,23 @@ class DetectorSeries(Series):
             # head. The measurement itself still comes from the crop, so the
             # two input scales never alternate in the output.
             self._frames_since_full = 0
-            other = pick_target(self.detector.detect(frame), prev)
+            other = pick_target(self.detector.detect(frame), prev, switch, face)
             if other is not None and iou(prev, other.box[None])[0] < 0.3:
                 prev = other.box
         if self.crop and prev is not None:
             roi = self._stable_roi(prev, fw, fh)
             dets = self.detector.detect(frame, roi)
-            d = pick_target(dets, prev)
+            d = pick_target(dets, prev, switch, face)
             # A crop only sees what's near the last box: if the size jumps,
             # distrust it and look at the whole frame instead.
-            if d is not None and not (1 / self.max_jump < (d.w * d.h) / _area(prev) < self.max_jump):
+            if d is None or not (1 / self.max_jump < (d.w * d.h) / _area(prev) < self.max_jump):
                 dets = []
         if not dets:
             roi = None
             self._roi = None
             self._frames_since_full = 0
             dets = self.detector.detect(frame)
-        d = pick_target(dets, prev)
+        d = pick_target(dets, prev, switch, face)
         if d is None:
             return Measurement()
         m = Measurement(valid=True, x=d.center[0], y=d.center[1], score=d.score, box=d.box, roi=roi, kps=d.kps)
