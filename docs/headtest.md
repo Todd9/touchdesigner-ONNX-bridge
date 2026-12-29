@@ -92,14 +92,14 @@ person's height. So:
 3. **Mount the camera at its real angle** and set `--tilt` (degrees down) and
    `--cam-height` (lens height above the floor, metres). The calibration
    doesn't change. Wall coordinates come from depth + pixel position + tilt:
-   - `wall_x`: metres to the camera's right
-   - `wall_height`: head height above the floor
-   - `wall_out`: horizontal distance out from the wall, which is what the
+   - x (OSC `x`, CSV `wall_x`): metres to the camera's right
+   - y (OSC `y`, CSV `wall_height`): head height above the floor
+   - z (OSC `z`, CSV `wall_out`): horizontal distance out from the wall, which is what the
      frustum and the door trigger want
 
    They also use the focal length from `--hfov` (horizontal field of view,
    default 78°), so set that to the camera's real value. A wrong tilt shows up
-   as `wall_height` changing when you walk toward the wall; adjust with `[`/`]`
+   as the height (y) changing when you walk toward the wall; adjust with `[`/`]`
    until it doesn't.
 
 **Table columns:** `noise` is frame-to-frame jitter in cm (a robust estimate
@@ -143,12 +143,12 @@ value:
 | Address | Value |
 |---|---|
 | `/headtest/<series>/valid` | 1 when detected this frame |
-| `/headtest/<series>/z` | depth along the camera axis, metres |
-| `/headtest/<series>/wall_x`, `/wall_height`, `/wall_out` | wall coordinates, metres (see Calibration) |
+| `/headtest/<series>/x`, `/y`, `/z` | wall coordinates, metres (along the wall, height above the floor, out from the wall), as in the bridge |
+| `/headtest/<series>/z_camera_axis` | depth along the camera axis, metres |
 | `/headtest/<series>/u`, `/v` | head centre, 0–1 (v = 0 at the bottom) |
 | `/headtest/<series>/size` | size metric, pixels |
 | `/headtest/tddfa/yaw`, `/pitch`, `/roll` | degrees |
-| `/headtest/fused_med/wall_out` etc. | the averaged, de-spiked result: the one to drive things with |
+| `/headtest/fused_med/z` etc. | the averaged, de-spiked result: the one to drive things with |
 
 That lets you test filters (Lag, Filter, your OneEuro) on each series inside TD.
 

@@ -18,7 +18,7 @@ you the image (TOP) and the head data (CHOP).
  webcam ──► onnx_bridge (Python) ──Spout RGBA──────► TouchDesigner (Spout In TOP)
               │   │  ▲
               │   │  └──── OSC control ◄──── onnx_bridge COMP parameters
-              │   └──OSC head data (port 7402)──► OSC In CHOP (head/z, head/wall_out, …)
+              │   └──OSC head data (port 7402)──► OSC In CHOP (head/x, head/y, head/z, …)
               └──► optional virtual webcam (raw or matted) ──► MediaPipe, OBS, Zoom…
 ```
 
@@ -174,8 +174,8 @@ YOLO head box (while no face is visible) ─────────────
 
 ### Calibration
 
-A face's size in the image depends on its **depth along the camera's axis**.
-That's `z`. With the camera level, depth is exactly the horizontal distance
+A face's size in the image depends on its **depth along the camera's axis**
+(`z_camera_axis`). With the camera level, depth is exactly the horizontal distance
 from the lens plane (the wall) to the face, whatever the person's height.
 
 1. **Mount or hold the camera level.** Put tape marks on the floor at the
@@ -191,7 +191,7 @@ from the lens plane (the wall) to the face, whatever the person's height.
 4. **Then set the real camera geometry:** Camera Tilt (degrees down from
    level), Camera Height (lens above the floor, m) and Horizontal FOV. You
    don't need to recalibrate after changing these. A wrong tilt shows up as
-   `head/wall_height` changing as you walk toward the wall; adjust the tilt
+   `head/y` changing as you walk toward the wall; adjust the tilt
    until it stays steady.
 
 Until you calibrate, the models are scaled to agree with each other and
@@ -202,7 +202,8 @@ The calibration is saved to `head_calibration.json` next to the config file.
 ### Head data (OSC In CHOP channels)
 
 Sent to the Head Data Port (default 7402) every processed frame. TouchDesigner's
-OSC In CHOP names each channel after its address (e.g. `head/wall_out`).
+OSC In CHOP names each channel after its address (e.g. `head/z`).
+Axes: x and y lie in the wall's plane, z is perpendicular to it.
 `valid` and `source` arrive every frame. The other values arrive only while
 `valid` is 1, so the channels hold their last value while nobody is there.
 
@@ -210,11 +211,11 @@ OSC In CHOP names each channel after its address (e.g. `head/wall_out`).
 |---|---|
 | `/head/valid` | 1 while a head is tracked |
 | `/head/source` | 1 = face models, 2 = YOLO head fallback, 0 = none |
-| `/head/wall_out` | **horizontal distance out from the wall**, metres: drives the frustum and presence |
-| `/head/wall_x` | metres to the camera's right (the viewer's left when facing the wall) |
-| `/head/wall_height` | head height above the floor, metres |
-| `/head/z` | depth along the camera axis, metres (after the median) |
-| `/head/z_raw` | same, before the median |
+| `/head/x` | metres along the wall from the lens, positive to the camera's right (the viewer's left when facing the wall) |
+| `/head/y` | head height above the floor, metres |
+| `/head/z` | **horizontal distance out from the wall**, metres: drives the frustum and presence |
+| `/head/z_camera_axis` | depth along the (tilted) camera axis, metres (after the median); equals `z` only with the camera level |
+| `/head/z_camera_axis_raw` | same, before the median |
 | `/head/u`, `/head/v` | head position in the image, 0–1 (v = 0 at the bottom) |
 | `/head/yaw`, `/head/pitch`, `/head/roll` | degrees (face models only) |
 | `/head/models` | how many face models agreed this frame (1–3) |

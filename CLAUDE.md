@@ -188,7 +188,13 @@ camera. Uses `cv2_enumerate_cameras`. DirectShow is the default backend
   file; the bench's is next to the model folder (separate on purpose).
 - Missing exported models (YOLO, 3DDFA) don't stop the bridge: they become
   notes, sent as `/bridge/error`, and the tracker runs without them.
-- OSC data (`HeadWorker._send_data`): `/head/valid` and `/head/source` every
+- OSC data (`HeadWorker._send_data`, names from `DATA_FIELDS`): `/head/x`,
+  `/head/y`, `/head/z` are **wall coordinates** (x along the wall, y height above
+  the floor, z out from the wall; renamed Dec 28 from wall_x / wall_height /
+  wall_out at the user's request), `/head/z_camera_axis[_raw]` is depth along
+  the tilted camera axis (was `/head/z`). The bench uses the same names under
+  `/headtest/<series>/`; its CSV columns keep the old names so the analyzer
+  and old runs still match. `/head/valid` and `/head/source` every
   frame; the values only while valid (NaN pose during the fallback is
   skipped). Separate UDP client on `head.data_port` so it can't clog control.
 - TD: the component's `headin` OSC In CHOP listens on `Headport` and feeds

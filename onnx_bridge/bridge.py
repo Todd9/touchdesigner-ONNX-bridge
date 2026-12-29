@@ -693,7 +693,12 @@ class HeadWorker(threading.Thread):
     OSC data to TouchDesigner (``cfg.head.data_port``), one bundle of values
     per frame. Owns the tracker; other threads post closures with ``post``."""
 
-    DATA_FIELDS = ("z", "z_raw", "u", "v", "wall_x", "wall_height", "wall_out", "yaw", "pitch", "roll")
+    # OSC name -> HeadResult field. x/y/z are wall coordinates (x along the wall,
+    # y height above the floor, z out from the wall); z_camera_axis is depth
+    # along the (tilted) camera axis, which is what apparent size measures.
+    DATA_FIELDS = (("x", "wall_x"), ("y", "wall_height"), ("z", "wall_out"),
+                   ("z_camera_axis", "z"), ("z_camera_axis_raw", "z_raw"),
+                   ("u", "u"), ("v", "v"), ("yaw", "yaw"), ("pitch", "pitch"), ("roll", "roll"))
 
     def __init__(self, bridge: "Bridge"):
         super().__init__(name="head", daemon=True)
@@ -810,10 +815,10 @@ class HeadWorker(threading.Thread):
             self._client.send_message("/head/source", int(r.source))
             if r.valid:
                 self._client.send_message("/head/models", int(r.models))
-                for f in self.DATA_FIELDS:
+                for name, f in self.DATA_FIELDS:
                     v = getattr(r, f)
                     if v == v:  # not NaN (pose is missing during the YOLO fallback)
-                        self._client.send_message(f"/head/{f}", float(v))
+                        self._client.send_message(f"/head/{name}", float(v))
         except OSError as exc:
             log.debug("head data send failed: %s", exc)
 

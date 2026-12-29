@@ -180,12 +180,13 @@ class HeadTest:
         self.osc.send_message(f"{base}/valid", int(m.valid))
         if not m.valid:
             return
-        self.osc.send_message(f"{base}/z", float(z))  # depth along the camera axis
+        self.osc.send_message(f"{base}/z_camera_axis", float(z))  # depth along the camera axis
         wx, wh, wo = self.wall(m)
         if math.isfinite(wo):
-            self.osc.send_message(f"{base}/wall_x", float(wx))
-            self.osc.send_message(f"{base}/wall_height", float(wh))
-            self.osc.send_message(f"{base}/wall_out", float(wo))
+            # same names as the bridge: x along the wall, y height above the floor, z out from the wall
+            self.osc.send_message(f"{base}/x", float(wx))
+            self.osc.send_message(f"{base}/y", float(wh))
+            self.osc.send_message(f"{base}/z", float(wo))
         self.osc.send_message(f"{base}/u", float(m.x / w))
         self.osc.send_message(f"{base}/v", float(1 - m.y / h))  # TD-style: 0 at the bottom
         self.osc.send_message(f"{base}/size", float(m.size))
