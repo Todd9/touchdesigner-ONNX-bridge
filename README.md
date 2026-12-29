@@ -117,31 +117,61 @@ through OSC whether or not it launched it.
 
 | Page | Parameter | What it does |
 |---|---|---|
-| Bridge | Status / Message / Alive | Connection and camera state; **Alive** turns off if heartbeats stop for 2 s |
-| Bridge | Camera FPS / Output FPS / Inference ms / Latency ms | Live performance numbers (matting) |
+| Bridge | Python Exe | Python that runs the bridge. Default `../.venv/Scripts/python.exe`; relative paths are resolved from the `.toe` file's folder, and a bare command like `py` is used as is |
+| Bridge | Working Dir | Folder the bridge runs in (the repo). Default `../`, also relative to the `.toe` |
+| Bridge | Extra Args | Extra command-line flags passed to the bridge |
+| Bridge | Bridge OSC Port | Port the bridge listens on (default 7400) |
+| Bridge | TD OSC Port | Port the component listens on (default 7401) |
+| Bridge | Start With Project | Start the bridge when the project opens |
+| Bridge | Show Console | Run the bridge in a visible console window (useful for the log) |
+| Bridge | Start Bridge / Stop Bridge | Launch or quit the bridge process |
+| Bridge | Ping | Checks for a running bridge (it answers with hello, and the component re-sends all settings) |
+| Bridge | Save Bridge Config | Writes the bridge's current settings to its config file, for running it without TouchDesigner |
+| Bridge | Status / Message | Connection and camera state, and the last message or error (read-only) |
+| Bridge | Bridge Version / Active Camera / Model | What's running (read-only) |
+| Bridge | Alive | Turns off if heartbeats stop for 2 s (read-only) |
+| Bridge | Camera FPS / Output FPS / Inference ms / Latency ms | Live performance numbers for matting (read-only) |
 | Camera | Backend | DirectShow (default, best for camera controls) or Media Foundation |
 | Camera | Device | Camera menu. Stores a stable ID, not an index (see below) |
-| Camera | Mode / Pixel Format | e.g. `1920x1080@60`, `YUY2`. Use uncompressed formats (YUY2/NV12) for clean edges |
-| Camera | Property / Value / Set | UVC controls (exposure, gain, focus, white balance…). Values depend on the driver |
+| Camera | Refresh Devices | Re-lists the cameras |
+| Camera | Mode (WxH@FPS) | e.g. `1920x1080@60` |
+| Camera | Pixel Format | YUY2 / NV12 (uncompressed, cleanest edges) or MJPG |
+| Camera | Reopen Camera | Closes and reopens the camera |
 | Camera | Driver Settings Dialog | Opens the camera driver's own settings window (DirectShow only) |
-| Matting | Model / Precision | MobileNetV3 (fast) or ResNet50 (better edges); FP16 recommended |
-| Matting | Downsample Ratio | See *Tuning* |
+| Camera | Property / Property Value / Set Property | UVC controls (exposure, gain, focus, white balance…). Values depend on the driver |
+| Matting | Enable Matting | On/off. Off sends the plain camera image (opaque) |
+| Matting | Model | MobileNetV3 (fast) or ResNet50 (better edges) |
+| Matting | Precision | FP16 (recommended) or FP32 |
+| Matting | Downsample Ratio | See *Tuning* (default 0.25) |
 | Matting | Reset Temporal State | Clears RVM's memory of previous frames if it gets stuck on something wrong |
 | Outputs | Spout Output | Spout on/off |
+| Outputs | Spout Sender | Sender name (default `ONNX_Bridge`) |
+| Outputs | Flip Spout Vertically | Flips the Spout image |
 | Outputs | Spout RGB | Camera image, or RVM's predicted foreground (removes background colour spill on edges) |
-| Outputs | Flip / Premultiply | Spout image options |
-| Outputs | Virtual Webcam / Image / Colour | Optional webcam output: raw, composited over a colour, or with alpha |
+| Outputs | Premultiply Alpha | Send premultiplied RGBA |
+| Outputs | Virtual Webcam | Optional webcam output on/off |
+| Outputs | Virtual Webcam Image | Raw camera, person over a colour, or person with alpha (Unity Capture; see limitations) |
+| Outputs | Virtual Webcam Colour | Background colour for "Person Over Colour" (default green) |
 | Head | Head Tracking | On/off |
 | Head | Head Data Port | Where the head data is sent (default 7402); the component's OSC In CHOP listens here |
-| Head | Camera Tilt / Yaw / Roll / Height / Horizontal FOV | Camera mounting for the wall coordinates (see below) |
+| Head | Camera Tilt / Yaw / Roll | Camera mounting angles: degrees down, toward the camera's right, right side up (see *Calibration*) |
+| Head | Camera Height | Lens height above the floor, metres |
+| Head | Camera Horizontal FOV | Degrees; used for the wall coordinates and the calibration solve |
 | Head | Median Frames | Running median that removes one-frame spikes (default 5, 2 frames of delay; 1 = off) |
 | Head | YOLO Fallback | Keep tracking from the head box while the face is turned away |
 | Head | Matte Check | Drop a detection if the matte says nobody is there. Uses the previous frame's matte (off by default) |
-| About | Open GitHub Page | Opens this repository |
-| Head | Calibration Eye Height, Near / Far, Record … Point | Two-point calibration, which also measures the camera's angles (see below) |
-| Head | Verify Distance, Verify at Mid Point | Checks the calibration at a third mark without changing it |
-| Head | Measured Tilt / Yaw / Roll / Misfit, Use Measured Angles | Angles found by the calibration; the pulse copies them into the Camera parameters |
-| Head | Head Status / Calibration / Verify Result / Head FPS / Head ms | Read-only state |
+| Head | Calibration Eye Height | Your eye height while calibrating, metres. Lets the calibration measure the camera's angles; 0 = calibrate with the camera level |
+| Head | Calibration Near / Verify Distance / Calibration Far | Tape-mark distances from the wall to your face, metres (defaults 0.9 / 1.5 / 2.4) |
+| Head | Record Near Point / Record Far Point | Two-point calibration (see *Calibration*) |
+| Head | Verify at Mid Point | Checks the calibration at the verify mark without changing it |
+| Head | Measured Tilt / Yaw / Roll / Misfit | Angles found by the calibration (read-only; misfit −1 = not measured) |
+| Head | Use Measured Angles | Copies the measured angles into Camera Tilt / Yaw / Roll |
+| Head | Clear Calibration | Starts the calibration over |
+| Head | Reset Head Tracking | Clears the tracking state (crops, median, learned fallback ratio); keeps the calibration |
+| Head | Head Status / Calibration / Verify Result | Read-only state and calibration summary |
+| Head | Head FPS / Head ms | Head tracking rate and time per frame (read-only) |
+| About | Repository | This repository's URL |
+| About | Open GitHub Page | Opens it in the browser |
 
 ## Head tracking
 
