@@ -133,13 +133,15 @@ through OSC whether or not it launched it.
 | Outputs | Virtual Webcam / Image / Colour | Optional webcam output: raw, composited over a colour, or with alpha |
 | Head | Head Tracking | On/off |
 | Head | Head Data Port | Where the head data is sent (default 7402); the component's OSC In CHOP listens here |
-| Head | Camera Tilt / Height / Horizontal FOV | Camera geometry for the wall coordinates (see below) |
+| Head | Camera Tilt / Yaw / Roll / Height / Horizontal FOV | Camera mounting for the wall coordinates (see below) |
 | Head | Median Frames | Running median that removes one-frame spikes (default 5, 2 frames of delay; 1 = off) |
 | Head | YOLO Fallback | Keep tracking from the head box while the face is turned away |
 | Head | Matte Check | Drop a detection if the matte says nobody is there. Uses the previous frame's matte (off by default) |
 | About | Open GitHub Page | Opens this repository |
-| Head | Calibration Near / Mid / Far, Record … Point | Two-point distance calibration (see below) |
-| Head | Head Status / Calibration / Head FPS / Head ms | Read-only state |
+| Head | Calibration Eye Height, Near / Far, Record … Point | Two-point calibration, which also measures the camera's angles (see below) |
+| Head | Verify Distance, Verify at Mid Point | Checks the calibration at a third mark without changing it |
+| Head | Measured Tilt / Yaw / Roll / Misfit, Use Measured Angles | Angles found by the calibration; the pulse copies them into the Camera parameters |
+| Head | Head Status / Calibration / Verify Result / Head FPS / Head ms | Read-only state |
 
 ## Head tracking
 
@@ -175,24 +177,43 @@ YOLO head box (while no face is visible) ─────────────
 ### Calibration
 
 A face's size in the image depends on its **depth along the camera's axis**
-(`z_camera_axis`). With the camera level, depth is exactly the horizontal distance
-from the lens plane (the wall) to the face, whatever the person's height.
+(`z_camera_axis`), not on the distance from the wall. Calibrate with the camera
+**mounted where it will stay**: the bridge measures its angles at the same time.
 
-1. **Mount or hold the camera level.** Put tape marks on the floor at the
-   **Calibration Near** and **Far** distances, measured from the wall (lens) to
-   your face (defaults 0.9 m and 2.4 m).
-2. Stand with your face over the near mark, facing the camera, for a couple of
-   seconds, then press **Record Near Point**. Do the same at the far mark with
-   **Record Far Point**. **Mid** is an optional third point.
-3. Each model fits **size = K / z + b**. The `b` term covers box padding that
-   doesn't scale with distance, so the models agree at every distance, not
-   just at the calibration point. If the two points don't fit (e.g. you didn't
-   move), the bridge warns and uses one point.
-4. **Then set the real camera geometry:** Camera Tilt (degrees down from
-   level), Camera Height (lens above the floor, m) and Horizontal FOV. You
-   don't need to recalibrate after changing these. A wrong tilt shows up as
-   `head/y` changing as you walk toward the wall; adjust the tilt
-   until it stays steady.
+1. **Tape two marks on the floor** on the line straight out from the lens,
+   at the **Calibration Near** and **Far** distances from the wall (defaults
+   0.9 m and 2.4 m), and a third at the **Verify Distance** (1.5 m) between
+   them. Measure to where your *face* will be, not your toes: 3 cm of error
+   is 3% at 0.9 m.
+2. Set **Calibration Eye Height** to the height of your eyes above the floor,
+   standing (within 2 cm or so), plus **Camera Height** (lens above the floor)
+   and **Horizontal FOV**.
+3. Stand with your face over the near mark, looking at the camera, for a
+   couple of seconds, then press **Record Near Point**. Do the same at the far
+   mark with **Record Far Point**.
+4. From where your eyes appeared in the image at the two marks, the bridge
+   works out the camera's **tilt, yaw and roll** (shown as Measured …) and the
+   true depth of each mark along the tilted axis. Each model then fits
+   **size = K / z + b** to those depths. The `b` term covers box padding that
+   doesn't scale with distance, so the models agree at every distance, not just
+   at the marks. If the sizes don't fit (e.g. you didn't move), it warns and
+   uses one point.
+5. Press **Use Measured Angles** to copy them into Camera Tilt / Yaw / Roll
+   (they stay yours to edit). **Measured Misfit** says how well the two marks
+   agree on one camera orientation: above about 1° (it warns), check the eye
+   height, camera height, FOV, and that both marks are on the line out from
+   the lens.
+6. **Verify:** stand at the verify mark and press **Verify at Mid Point**. Verify
+   Result shows the distance from the wall the tracker reads, and your eye
+   height, against the tape. This uses the Camera parameters as they are now,
+   and changes nothing.
+
+With **Eye Height 0** the camera is assumed level during calibration (the old
+behaviour): calibrate with it level, then mount it and type the tilt in.
+Changing Eye Height, Camera Height or FOV later re-solves from the recorded
+marks; no need to stand there again. The eyes are only used for this solve. The
+output stays at the face/head centre, which sits a nearly constant amount
+(about 15% of the face width) below the eyes.
 
 Until you calibrate, the models are scaled to agree with each other and
 distances are rough guesses (Calibration shows "aligned, not calibrated").
@@ -333,10 +354,11 @@ and head data to **7402** (all on 127.0.0.1; change with `--osc-port` /
 | `/bridge/vcam/mode` | `raw` \| `matted` \| `alpha` |
 | `/bridge/vcam/color` | `r g b` (0–1 or 0–255) |
 | `/bridge/head/enable`, `/bridge/head/fallback`, `/bridge/head/matte_check` | `0/1` |
-| `/bridge/head/tilt`, `/bridge/head/height`, `/bridge/head/hfov` | `float` (degrees / metres / degrees) |
+| `/bridge/head/tilt`, `/bridge/head/yaw`, `/bridge/head/roll`, `/bridge/head/height`, `/bridge/head/hfov` | `float` (degrees / metres / degrees) |
+| `/bridge/head/eye_height` | `float` metres, eye height of the person calibrating (0 = calibrate with the camera level) |
 | `/bridge/head/median` | `int` frames (1 = off) |
 | `/bridge/head/calib_distance` | `near\|mid\|far metres` |
-| `/bridge/head/calibrate` | `near\|mid\|far`: record a point now |
+| `/bridge/head/calibrate` | `near\|far`: record a point now; `mid`: verify at the mid mark (changes nothing) |
 | `/bridge/head/calib_clear`, `/bridge/head/reset` | none |
 | `/bridge/head/data_port` | `int` |
 | `/bridge/save` | Writes current settings to the config file |
@@ -360,7 +382,9 @@ everything whenever it reconnects. The TouchDesigner component does exactly that
 | `/bridge/outputs` | `spout_on spout_name vcam_on vcam_device` |
 | `/bridge/stats` | `camera_fps output_fps inference_ms latency_ms` |
 | `/bridge/head/status` | `state message`, state = `off` \| `loading` \| `running` \| `error` |
-| `/bridge/head/calib` | calibration summary, e.g. `near@0.90,far@2.40 (2-point)` |
+| `/bridge/head/calib` | calibration summary, e.g. `near@0.90,far@2.40 (2-point, mounted); measured tilt 14.8 yaw -1.2 roll 0.4 (misfit 0.3)` |
+| `/bridge/head/angles` | `tilt yaw roll misfit` (degrees) measured by the calibration; no arguments = not measured |
+| `/bridge/head/verify` | text, e.g. `verify 1.50 m: reads 1.52 m (+2 cm, +1.3%), eye height 1.64 m (-1 cm)` |
 | `/bridge/head/stats` | `fps ms` |
 | `/bridge/error` | `message` |
 | `/bridge/saved` | `path` |

@@ -35,7 +35,8 @@ import numpy as np
 
 from .series import (REAL_SIZE, DetectorSeries, FusedSeries, Measurement, Series, TddfaSeries,
                      dependency_order)
-from .stats import Calibration, focal_px, wall_coords
+from .geometry import Mounting, rotation_from_angles, solve_mounting, to_wall
+from .stats import Calibration, focal_px
 
 log = logging.getLogger(__name__)
 
@@ -66,15 +67,24 @@ class HeadResult:
 
 @dataclass
 class Geometry:
+    """Camera mounting as set in TouchDesigner (the source of truth); see
+    head/geometry.py for the angle conventions."""
+
     width: int = 1920
     height: int = 1080
     hfov: float = 78.0
     tilt: float = 15.0
     cam_height: float = 2.13
+    yaw: float = 0.0
+    roll: float = 0.0
 
     @property
     def focal(self) -> float:
         return focal_px(self.width, self.hfov)
+
+    @property
+    def rotation(self) -> np.ndarray:
+        return rotation_from_angles(self.tilt, self.yaw, self.roll)
 
 
 class HeadOutput:
@@ -143,7 +153,7 @@ class HeadOutput:
             # false detection after a gap never gets out (2 frames for median 5).
             return HeadResult()
         zm, xm, ym = (float(v) for v in np.median(np.array(self._win), axis=0))
-        wx, wh, wo = wall_coords(xm, ym, zm, geo.width, geo.height, geo.focal, geo.tilt, geo.cam_height)
+        wx, wh, wo = to_wall(xm, ym, zm, geo.width, geo.height, geo.focal, geo.rotation, geo.cam_height)
         pose = pose or {}
         return HeadResult(valid=True, source=src, z=zm, z_raw=z, x=xm, y=ym, u=xm / geo.width,
                           v=1.0 - ym / geo.height, wall_x=wx, wall_height=wh, wall_out=wo,
@@ -183,6 +193,13 @@ class HeadTracker:
         self._aligned = any(self.calib.measured.values())
         self.last = HeadResult()
         self.series_ms: Dict[str, list] = {s.name: [0.0, 0] for s in self.series}  # totals for the log
+        # Mounted-camera calibration: eye midpoint (SCRFD keypoints) and the fused
+        # depth over the last frames, the person's eye height, the solved mounting.
+        self._eyes: deque = deque(maxlen=self.SIZE_HISTORY)  # (u, v) pixels
+        self._recent: deque = deque(maxlen=self.SIZE_HISTORY)  # (eye_u, eye_v, fused z along the axis)
+        self.eye_height = 0.0  # metres; 0 = not set: calibrate with the camera level
+        self.mounting: Optional[Mounting] = None  # solved again once the bridge sets the eye height
+        self._solved = False
 
     # ------------------------------------------------------------------ setup
     def _build(self, model_dir: Path, fuse: List[str], yolo_fallback: bool, providers) -> List[Series]:
@@ -272,6 +289,15 @@ class HeadTracker:
             self._align()
 
         fused = results.get(self.fused.name) if self.fused else None
+        eye = None
+        for n in ("scrfd_crop", "scrfd"):
+            m = results.get(n)
+            if m is not None and m.valid and m.kps is not None:
+                eye = (float(m.kps[0][0] + m.kps[1][0]) / 2, float(m.kps[0][1] + m.kps[1][1]) / 2)
+                self._eyes.append(eye)
+                break
+        if eye is not None and fused is not None and fused.valid and fused.z > 0:
+            self._recent.append((eye[0], eye[1], fused.z))
         face_box = None
         for n in ("scrfd_crop", "scrfd"):
             if n in results and results[n].valid:
@@ -323,24 +349,102 @@ class HeadTracker:
 
     # ------------------------------------------------------------------ calibration and settings
     def calibrate(self, label: str, distance_m: float) -> Tuple[List[str], List[str]]:
-        """Record a calibration point for every model: the median size over the
-        last SIZE_HISTORY frames, standing at ``distance_m``."""
+        """Record a calibration point (near/far) for every model: the median size
+        over the last SIZE_HISTORY frames, standing with the face ``distance_m``
+        out from the wall, on the line straight out from the lens. Also records
+        the eye midpoint, so the camera's mounting can be solved (see
+        ``_solve_mounting``). "mid" is not a fit point: use ``verify``."""
+        if label == "mid":
+            raise ValueError("the mid point is a check now: use verify")
         done = []
         for s in self._base():
             if self.calib.add_point(self.key(s), label, list(self._sizes[s.name]), distance_m):
                 done.append(s.name)
+        if self._eyes:
+            eu, ev = (float(v) for v in np.median(np.array(self._eyes), axis=0))
+            marks = self.calib.geometry.setdefault("marks", {})
+            marks[label] = {"distance": float(distance_m), "eye": [eu, ev], "frame": [self.geo.width, self.geo.height]}
+        warnings = self._solve_mounting(save=False)
         self.calib.save()
         self._aligned = self._aligned or bool(done)
         self.out.reset()  # the learned YOLO ratio was in the old scale
-        warnings = [w for k, w in self.calib.warnings.items()]
+        warnings += [w for k, w in self.calib.warnings.items()]
         for wmsg in warnings:
             log.warning(wmsg)
         log.info("Head calibration %s at %.2f m: %s", label, distance_m, ", ".join(done) or "no detections")
         return done, warnings
 
+    def _solve_mounting(self, save: bool = True) -> List[str]:
+        """With the eye height set and both marks recorded: solve the camera's
+        tilt/yaw/roll from where the eyes appeared, and refit every model with
+        the marks' true depth along the camera axis. Otherwise the camera is
+        assumed level and the floor distances are the depths."""
+        marks = self.calib.geometry.get("marks", {})
+        floor = {l: m["distance"] for l, m in marks.items()}
+        notes: List[str] = []
+        self.mounting = None
+        depths = dict(floor)
+        if self.eye_height > 0 and "near" in marks and "far" in marks:
+            w, h = marks["far"]["frame"]
+            pts = {l: (marks[l]["eye"][0], marks[l]["eye"][1], marks[l]["distance"]) for l in ("near", "far")}
+            try:
+                m = solve_mounting(pts, w, h, focal_px(w, self.geo.hfov), self.eye_height, self.geo.cam_height)
+                self.mounting = m
+                depths.update(m.depths)
+                self.calib.geometry["mounting"] = {
+                    "tilt": m.tilt, "yaw": m.yaw, "roll": m.roll, "residual_deg": m.residual_deg,
+                    "eye_height": self.eye_height, "cam_height": self.geo.cam_height, "hfov": self.geo.hfov}
+                log.info("Camera mounting from calibration: tilt %.1f, yaw %.1f, roll %.1f deg (misfit %.2f deg)",
+                         m.tilt, m.yaw, m.roll, m.residual_deg)
+                if m.residual_deg > 1.0:
+                    notes.append(f"the two marks disagree by {m.residual_deg:.1f} deg: check eye height, "
+                                 f"camera height, field of view, and that both marks are straight out from the lens")
+            except ValueError as exc:
+                notes.append(f"camera angles not solved: {exc}")
+        else:
+            self.calib.geometry.pop("mounting", None)
+        if depths:
+            self.calib.set_distances(depths)
+        if save:
+            self.calib.save()
+        return notes
+
+    def set_eye_height(self, metres: float) -> None:
+        """Also called once at startup, so the saved fit matches the current settings."""
+        if metres != self.eye_height or not self._solved:
+            self.eye_height = float(metres)
+            self._solved = True
+            if self.calib.geometry.get("marks"):
+                self._solve_mounting()
+
+    def geometry_changed(self) -> None:
+        """Camera height or field of view changed: they enter the mounting solve."""
+        if self.calib.geometry.get("marks"):
+            self._solve_mounting()
+
+    def verify(self, distance_m: float) -> str:
+        """Check the calibration standing at a third mark (straight out from the
+        lens): compare the tracked eye position with the tape. Changes nothing."""
+        if len(self._recent) < 10:
+            raise RuntimeError("no face seen in the last couple of seconds")
+        eu, ev, z = (float(v) for v in np.median(np.array(self._recent), axis=0))
+        g = self.geo
+        x, y, out = to_wall(eu, ev, z, g.width, g.height, g.focal, g.rotation, g.cam_height)
+        err = out - distance_m
+        msg = f"verify {distance_m:.2f} m: reads {out:.2f} m ({err * 100:+.0f} cm, {err / distance_m * 100:+.1f}%)"
+        if self.eye_height > 0:
+            msg += f", eye height {y:.2f} m ({(y - self.eye_height) * 100:+.0f} cm)"
+        if abs(x) > 0.05:
+            msg += f", sideways {x:+.2f} m"
+        self.calib.geometry["verify"] = {"distance": distance_m, "reads": out, "eye_height": y, "x": x, "text": msg}
+        self.calib.save()
+        log.info("Head calibration %s", msg)
+        return msg
+
     def clear_calibration(self) -> None:
         self.calib.clear()
         self.calib.save()
+        self.mounting = None
         self._defaults_for_width = 0
         self._aligned = False
         for z in self._zs.values():
@@ -349,13 +453,23 @@ class HeadTracker:
 
     def describe_calibration(self) -> str:
         base = self._base()
-        if not base:
-            return ""
-        pts = self.calib.describe(self.key(base[0]))
-        if pts:
-            two = all(self.calib.b.get(self.key(s), 0.0) != 0.0 for s in base) and pts.count("@") >= 2
-            return f"{pts} ({'2-point' if two else '1-point'})"
-        return "aligned, not calibrated" if self._aligned else "not calibrated"
+        marks = self.calib.geometry.get("marks", {})
+        if marks:
+            pts = ",".join(f"{l}@{m['distance']:.2f}" for l, m in sorted(marks.items(), key=lambda kv: kv[1]["distance"]))
+        else:
+            pts = self.calib.describe(self.key(base[0])) if base else ""
+        if not pts:
+            return "aligned, not calibrated" if self._aligned else "not calibrated"
+        two = pts.count("@") >= 2 and all(self.calib.b.get(self.key(s), 0.0) != 0.0 for s in base)
+        text = f"{pts} ({'2-point' if two else '1-point'}"
+        text += ", mounted)" if self.mounting else ", level)"
+        if self.mounting:
+            m = self.mounting
+            text += f"; measured tilt {m.tilt:.1f} yaw {m.yaw:.1f} roll {m.roll:.1f} (misfit {m.residual_deg:.1f})"
+        v = self.calib.geometry.get("verify")
+        if v:
+            text += f"; {v['text']}"
+        return text
 
     def timing_text(self) -> str:
         """Average ms per model since the last call (for the bridge's log line)."""

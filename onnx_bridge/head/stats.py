@@ -61,8 +61,12 @@ class Calibration:
         self.points: Dict[str, Dict[str, list]] = {}  # key -> label -> [distance_m, size_px]
         self.measured: Dict[str, bool] = {}
         self.warnings: Dict[str, str] = {}
+        # Mounted-camera calibration (head/tracker.py): the marks' floor
+        # distances and eye pixels, the solved mounting, the last verify.
+        self.geometry: Dict[str, dict] = {}
         if path and path.exists():
             data = json.loads(path.read_text())
+            self.geometry = data.get("geometry", {})
             self.points = {k: {lbl: list(v) for lbl, v in pts.items()} for k, pts in data.get("points", {}).items()}
             for key in self.points:
                 self._fit(key)
@@ -118,6 +122,18 @@ class Calibration:
             self.k[key], self.b[key] = float(K), float(b)
         self.measured[key] = True
 
+    def set_distances(self, distances: Dict[str, float]) -> None:
+        """Replace the distance of every point with this label (e.g. with its
+        depth along a tilted camera's axis) and refit."""
+        for key, pts in self.points.items():
+            changed = False
+            for label, z in distances.items():
+                if label in pts and z > 0:
+                    pts[label][0] = float(z)
+                    changed = True
+            if changed:
+                self._fit(key)
+
     def describe(self, key: str) -> str:
         pts = self.points.get(key, {})
         return ",".join(f"{lbl}@{d:.2f}" for lbl, (d, _) in sorted(pts.items(), key=lambda kv: kv[1][0]))
@@ -125,6 +141,7 @@ class Calibration:
     def clear(self) -> None:
         self.points.clear()
         self.warnings.clear()
+        self.geometry = {}
         for key in list(self.measured):
             self.measured[key] = False
         self.k.clear()
@@ -134,7 +151,8 @@ class Calibration:
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fits = {key: {"K": self.k[key], "b": self.b[key]} for key in self.points if key in self.k}
-            self.path.write_text(json.dumps({"points": self.points, "fit": fits}, indent=2))
+            self.path.write_text(json.dumps({"points": self.points, "fit": fits, "geometry": self.geometry},
+                                            indent=2))
 
 
 def wall_coords(u: float, v: float, depth: float, width: int, height: int, focal: float,

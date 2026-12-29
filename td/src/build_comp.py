@@ -135,6 +135,8 @@ def build():
     p = first(pg.appendToggle('Headenable', label='Head Tracking')); p.default = True; p.val = True
     p = first(pg.appendInt('Headport', label='Head Data Port')); p.default = 7402; p.val = 7402
     for name, label, default, lo, hi in (('Headtilt', 'Camera Tilt (deg down)', 15.0, 0.0, 45.0),
+                                         ('Headyaw', 'Camera Yaw (deg, + = its right)', 0.0, -45.0, 45.0),
+                                         ('Headroll', 'Camera Roll (deg, + = right side up)', 0.0, -20.0, 20.0),
                                          ('Headheight', 'Camera Height (m)', 2.13, 0.0, 4.0),
                                          ('Headhfov', 'Camera Horizontal FOV (deg)', 78.0, 30.0, 150.0)):
         p = first(pg.appendFloat(name, label=label))
@@ -143,16 +145,24 @@ def build():
     p.min = 1; p.clampMin = True; p.normMin, p.normMax, p.default, p.val = 1, 15, 5, 5
     p = first(pg.appendToggle('Headfallback', label='YOLO Fallback (face turned away)')); p.default = True; p.val = True
     first(pg.appendToggle('Headmattecheck', label='Matte Check (uses previous frame)'))
-    for name, label, default in (('Calibnear', 'Calibration Near (m)', 0.9), ('Calibmid', 'Calibration Mid (m)', 1.5),
+    # Eye height of the person calibrating: set it to measure the camera's angles.
+    p = first(pg.appendFloat('Eyeheight', label='Calibration Eye Height (m, 0 = camera level)'))
+    p.normMin, p.normMax, p.default, p.val = 0.0, 2.2, 0.0, 0.0
+    for name, label, default in (('Calibnear', 'Calibration Near (m)', 0.9), ('Calibmid', 'Verify Distance (m)', 1.5),
                                  ('Calibfar', 'Calibration Far (m)', 2.4)):
         p = first(pg.appendFloat(name, label=label))
         p.normMin, p.normMax, p.default, p.val = 0.3, 4.0, default, default
     first(pg.appendPulse('Recordnear', label='Record Near Point'))
-    first(pg.appendPulse('Recordmid', label='Record Mid Point'))
     first(pg.appendPulse('Recordfar', label='Record Far Point'))
+    first(pg.appendPulse('Recordmid', label='Verify at Mid Point'))
+    for name, label in (('Measuredtilt', 'Measured Tilt'), ('Measuredyaw', 'Measured Yaw'),
+                        ('Measuredroll', 'Measured Roll'), ('Measuredmisfit', 'Measured Misfit (deg)')):
+        p = first(pg.appendFloat(name, label=label)); p.readOnly = True
+    p.default = p.val = -1  # misfit -1 = not measured
+    first(pg.appendPulse('Usemeasured', label='Use Measured Angles'))
     first(pg.appendPulse('Clearcalib', label='Clear Calibration'))
     first(pg.appendPulse('Resethead', label='Reset Head Tracking'))
-    for name, label in (('Headstatus', 'Head Status'), ('Calibration', 'Calibration')):
+    for name, label in (('Headstatus', 'Head Status'), ('Calibration', 'Calibration'), ('Verify', 'Verify Result')):
         first(pg.appendStr(name, label=label)).readOnly = True
     for name, label in (('Headfps', 'Head FPS'), ('Headms', 'Head ms')):
         first(pg.appendFloat(name, label=label)).readOnly = True

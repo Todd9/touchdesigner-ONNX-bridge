@@ -117,15 +117,23 @@ class HeadConfig:
     fuse: list = field(default_factory=lambda: ["scrfd", "scrfd_crop", "tddfa"])
     yolo_fallback: bool = True
     median: int = 5  # frames in the running median that removes one-frame spikes (1 = off)
-    # Camera geometry, for the wall coordinates. Tilt is degrees down from level.
+    # Camera mounting, for the wall coordinates (head/geometry.py): tilt is
+    # degrees down from level, yaw positive toward the camera's right, roll
+    # positive = the camera's right side up. Calibration can measure them.
     tilt: float = 15.0
+    yaw: float = 0.0
+    roll: float = 0.0
     cam_height: float = 2.13  # lens height above the floor, metres
     hfov: float = 78.0  # horizontal field of view, degrees
-    # Distances (metres, camera level, wall to face) for the three calibration points.
+    # Distances (metres, wall to face, on the line straight out from the lens)
+    # for the near/far calibration points and the mid verify point.
     calib_near: float = 0.9
     calib_mid: float = 1.5
     calib_far: float = 2.4
     calib_file: str = ""  # "" = head_calibration.json next to the config file
+    # Eye height of the person calibrating, metres. Set it to calibrate with the
+    # camera mounted (its tilt/yaw/roll are then measured); 0 = calibrate level.
+    eye_height: float = 0.0
     # Drop a detection when last frame's RVM matte says nobody is at the head's centre.
     matte_check: bool = False
     data_port: int = 7402  # head data goes to osc.td_host on this port, every frame

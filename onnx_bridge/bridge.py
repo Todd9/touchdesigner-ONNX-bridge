@@ -129,6 +129,9 @@ class Bridge:
             "/bridge/head/tilt": lambda v, *a: self._h_head_geo("tilt", float(v)),
             "/bridge/head/height": lambda v, *a: self._h_head_geo("cam_height", float(v)),
             "/bridge/head/hfov": lambda v, *a: self._h_head_geo("hfov", float(v)),
+            "/bridge/head/yaw": lambda v, *a: self._h_head_geo("yaw", float(v)),
+            "/bridge/head/roll": lambda v, *a: self._h_head_geo("roll", float(v)),
+            "/bridge/head/eye_height": lambda v, *a: self._h_head_geo("eye_height", float(v)),
             "/bridge/head/median": self._h_head_median,
             "/bridge/head/fallback": self._h_head_fallback,
             "/bridge/head/matte_check": self._h_head_matte,
@@ -714,6 +717,7 @@ class HeadWorker(threading.Thread):
         self._client_port = 0
         self._last_t = 0.0
         self._state = ("off", "")
+        self._sent_eye_height = None
 
     # ---- control (any thread) ------------------------------------------
     def post(self, fn: Callable[[], None]) -> None:
@@ -732,7 +736,19 @@ class HeadWorker(threading.Thread):
     def send_state(self) -> None:
         self.bridge.send("/bridge/head/status", *self._state)
         if self.tracker is not None:
-            self.bridge.send("/bridge/head/calib", self.tracker.describe_calibration())
+            self._send_calib()
+
+    def _send_calib(self) -> None:
+        t = self.tracker
+        self.bridge.send("/bridge/head/calib", t.describe_calibration())
+        m = t.mounting
+        # measured angles for TD's "Use Measured Angles" (nothing = not measured)
+        if m is not None:
+            self.bridge.send("/bridge/head/angles", float(m.tilt), float(m.yaw), float(m.roll), float(m.residual_deg))
+        else:
+            self.bridge.send("/bridge/head/angles")
+        v = t.calib.geometry.get("verify")
+        self.bridge.send("/bridge/head/verify", v["text"] if v else "")
 
     def _status(self, state: str, message: str = "") -> None:
         self._state = (state, message)
@@ -773,7 +789,15 @@ class HeadWorker(threading.Thread):
             return
         if self.tracker is not None:
             t = self.tracker
+            solve_inputs = (t.geo.cam_height, t.geo.hfov)
             t.geo.tilt, t.geo.cam_height, t.geo.hfov = h.tilt, h.cam_height, h.hfov
+            t.geo.yaw, t.geo.roll = h.yaw, h.roll
+            if (h.cam_height, h.hfov) != solve_inputs:
+                t.geometry_changed()  # both enter the mounting solve
+            t.set_eye_height(h.eye_height)  # no-op unless changed (or first sync)
+            if (h.cam_height, h.hfov) != solve_inputs or h.eye_height != self._sent_eye_height:
+                self._sent_eye_height = h.eye_height
+                self.send_state()
             if t.out.median != h.median:
                 t.out.set_median(h.median)
             t.out.fallback = h.yolo_fallback
@@ -786,18 +810,22 @@ class HeadWorker(threading.Thread):
     def calibrate(self, label: str, distance: float) -> None:
         if self.tracker is None:
             raise RuntimeError("head tracking is not running")
-        done, warnings = self.tracker.calibrate(label, distance)
         b = self.bridge
+        if label == "mid":  # the mid point checks the calibration, it doesn't change it
+            self.tracker.verify(distance)
+            self._send_calib()
+            return
+        done, warnings = self.tracker.calibrate(label, distance)
         if not done:
             b.send("/bridge/error", f"head calibration {label}: no face seen in the last couple of seconds")
         for w in warnings:
             b.send("/bridge/error", f"head calibration: {w}")
-        b.send("/bridge/head/calib", self.tracker.describe_calibration())
+        self._send_calib()
 
     def clear_calibration(self) -> None:
         if self.tracker is not None:
             self.tracker.clear_calibration()
-            self.bridge.send("/bridge/head/calib", self.tracker.describe_calibration())
+            self._send_calib()
 
     def reset_tracking(self) -> None:
         if self.tracker is not None:

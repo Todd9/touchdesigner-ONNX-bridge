@@ -39,6 +39,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-head", action="store_true", help="disable head tracking")
     ap.add_argument("--tilt", type=float, help="camera tilt down from level, degrees (head wall coordinates)")
     ap.add_argument("--cam-height", type=float, help="lens height above the floor, metres")
+    ap.add_argument("--yaw", type=float, help="camera pan, degrees (positive = toward the camera's right)")
+    ap.add_argument("--roll", type=float, help="camera roll, degrees (positive = right side up)")
     ap.add_argument("--hfov", type=float, help="camera horizontal field of view, degrees")
     ap.add_argument("--head-port", type=int, help="port TouchDesigner receives head data on (default 7402)")
     ap.add_argument("--preview", action="store_true", help="show a debug window (camera with head marker | alpha | composite)")
@@ -103,6 +105,10 @@ def main(argv=None) -> int:
         cfg.head.tilt = args.tilt
     if args.cam_height is not None:
         cfg.head.cam_height = args.cam_height
+    if args.yaw is not None:
+        cfg.head.yaw = args.yaw
+    if args.roll is not None:
+        cfg.head.roll = args.roll
     if args.hfov is not None:
         cfg.head.hfov = args.hfov
     if args.head_port:

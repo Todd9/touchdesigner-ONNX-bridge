@@ -50,7 +50,8 @@ filtering in the bridge** (only the 5-frame median).
 | `onnx_bridge/bridge.py` | `Bridge` (OSC, RVM loop, stats), `OutputWorker`, `HeadWorker` threads |
 | `onnx_bridge/head/detectors.py` | `YoloHead`, `Scrfd`, `Tddfa` (+ letterbox, NMS, 3DDFA crop/pose maths). All take an optional ROI |
 | `onnx_bridge/head/series.py` | Series = model + full/crop + size metrics; target picking; fused/median; `dependency_order` |
-| `onnx_bridge/head/stats.py` | Calibration (size = K/z + b), wall coordinates, noise statistics |
+| `onnx_bridge/head/stats.py` | Calibration (size = K/z + b, plus the `geometry` record), bench wall coordinates, noise statistics |
+| `onnx_bridge/head/geometry.py` | Mounting rotation (tilt/yaw/roll), `to_wall`, `solve_mounting` (camera angles from the calibration marks) |
 | `onnx_bridge/head/tracker.py` | `HeadTracker` (production pipeline) + `HeadOutput` (fallback, matte check, median, geometry) |
 | `onnx_bridge/headtest/` | The bench: `app.py` (loop, preview, CSV, OSC), `__main__.py` (CLI, series specs) |
 | `td/src/*.py` | TouchDesigner component source (`bridge_logic` + callback DATs + builder) |
@@ -240,10 +241,33 @@ camera. Uses `cv2_enumerate_cameras`. DirectShow is the default backend
   N/C/F). One point gives b = 0. The sanity check (K > 0, |b| < 40% of the
   smallest size, size ratio ≥ 1.2) falls back to one point and warns. The JSON
   stores the raw points, and the fit is redone on load; old `{"k": …}` files
-  still load. z is depth along the optical axis (= horizontal distance when
-  the camera is level), the reason being that the user calibrates level and
-  then mounts tilted.
-- **Wall coordinates (`stats.wall_coords`):** pinhole (principal point =
+  still load. z is depth along the optical axis. The bench (and the bridge
+  with eye height 0) assumes the camera level while calibrating, so depth =
+  floor distance; the bridge's mounted calibration replaces the depths (below).
+- **Mounted-camera calibration (bridge only, Dec 28; `geometry.py`,
+  `HeadTracker.calibrate/_solve_mounting/verify`):** with `head.eye_height`
+  set, near/far also record the median SCRFD eye midpoint (kps 0,1; crop
+  series first). Each mark gives a ray (camera frame) and a wall direction
+  `(0, eye_h − cam_h, d)`; with the two rays' cross product added, Kabsch
+  gives the rotation. Wall frame has the opposite handedness to OpenCV's
+  (`M0 = diag(1,−1,1)`, det −1) and Kabsch only returns proper rotations, so
+  it solves with M0-flipped rays and then `R = A·M0`. Convention:
+  `R = Ry(yaw)·Rx(tilt)·Rz(roll)·M0`. The marks' true depths (`R.T @ wall`)
+  replace the floor distances in every series' points (`set_distances`) and
+  the fit is redone. Two rays give 4 constraints for 3 angles; the leftover
+  angle mismatch is the "misfit" (warn > 1°). It mainly catches a wrong eye
+  height (5 cm ≈ 1.8° tilt, ~0.65° misfit). The measured angles are only
+  *reported* (`/bridge/head/angles`); TD's Use Measured Angles copies them
+  into its params, which stay the source of truth. Re-solves on a change of
+  eye height, camera height or FOV, and once at startup. **mid is a verify
+  step, not a fit point** (user's decision): placement error dominates
+  near the wall (3 cm = 3.3% at 0.9 m), so a third fit point mostly adds
+  noise. Verify reports the wall distance and eye height read at the mark.
+  Eyes are used only here; the output stays at the face/head centre (eye
+  midpoint was 15% of face width above the box centre, spread 1.6%, jitter
+  similar; tested on 214.avi).
+- **Wall coordinates (`stats.wall_coords` in the bench; `geometry.to_wall`
+  with yaw/roll too in the bridge):** pinhole (principal point =
   image centre, f from `--hfov`) → camera xyz → rotate by `--tilt` (down) →
   `(wall_x, wall_height = cam_height + up, wall_out)`. Computed for every
   series, sent over OSC and logged to the CSV. Tilt can be changed live with
@@ -334,8 +358,9 @@ the matte is used as an optional yes/no check instead.
 ## Open threads / next ideas
 
 - Bridge + head thread + TD Head page/CHOP confirmed working on Windows
-  (Dec 15). Still to test: calibration through the component, YOLO
-  fallback on a real turn-away, matte check.
+  (Dec 15). Still to test: mounted calibration through the component
+  (only smoke-tested on a still clip), YOLO fallback on a real turn-away,
+  matte check.
 - Real installation test: tilt/height/FOV values, stand on uncalibrated tape
   marks (30", 4, 6, 9 ft) to check accuracy, turn-away fallback.
 - Measured focal length (checkerboard) and lens distortion for wall coords.
@@ -345,10 +370,11 @@ the matte is used as an optional yes/no check instead.
 
 ## Testing
 
-- `pytest` (40 tests): camera matching, RVM graph-wrap equivalence vs the raw
+- `pytest` (54 tests): camera matching, RVM graph-wrap equivalence vs the raw
   model, premultiplied/raw/matted outputs, the virtual webcam via a fake
   pyvirtualcam, config round-trips; head geometry, decoding, crops, target
-  picking, calibration, wall coordinates, statistics, and `HeadOutput`
+  picking, calibration, wall coordinates, the mounting solve (synthetic
+  angles, wrong eye height), mounted calibration + verify, statistics, and `HeadOutput`
   (fallback, median, matte check) without models.
 - The Windows parts (Spout, DirectShow, real drivers) can only be tested on
   the maintainer's machine. For simulations, inject a fake `SpoutGL` (and

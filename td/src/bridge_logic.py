@@ -104,7 +104,8 @@ def push_all(comp):
     push_par(comp, p.Vcammode)
     push_par(comp, p.Vcamcolorr)
     push_par(comp, p.Vcam)
-    for par in (p.Headport, p.Headtilt, p.Headheight, p.Headhfov, p.Headmedian, p.Headfallback,
+    for par in (p.Headport, p.Headtilt, p.Headyaw, p.Headroll, p.Headheight, p.Headhfov, p.Eyeheight,
+                p.Headmedian, p.Headfallback,
                 p.Headmattecheck, p.Calibnear, p.Calibmid, p.Calibfar, p.Headenable):
         push_par(comp, par)
 
@@ -151,6 +152,12 @@ def push_par(comp, par):
         send(comp, '/bridge/head/data_port', int(par.eval()))
     elif n == 'Headtilt':
         send(comp, '/bridge/head/tilt', float(par.eval()))
+    elif n == 'Headyaw':
+        send(comp, '/bridge/head/yaw', float(par.eval()))
+    elif n == 'Headroll':
+        send(comp, '/bridge/head/roll', float(par.eval()))
+    elif n == 'Eyeheight':
+        send(comp, '/bridge/head/eye_height', float(par.eval()))
     elif n == 'Headheight':
         send(comp, '/bridge/head/height', float(par.eval()))
     elif n == 'Headhfov':
@@ -195,6 +202,12 @@ def on_pulse(comp, par):
         send(comp, '/bridge/head/calibrate', label)
     elif n == 'Clearcalib':
         send(comp, '/bridge/head/calib_clear')
+    elif n == 'Usemeasured':
+        p = comp.par
+        if p.Measuredmisfit.eval() < 0:
+            set_status(comp, 'error', 'no measured angles: set the eye height and record near and far')
+        else:  # TD stays the source of truth: the change is pushed like a typed value
+            p.Headtilt, p.Headyaw, p.Headroll = p.Measuredtilt.eval(), p.Measuredyaw.eval(), p.Measuredroll.eval()
     elif n == 'Opengithub':
         ui.viewFile(comp.par.Repourl.eval())
     elif n == 'Resethead':
@@ -281,6 +294,15 @@ def on_osc(comp, address, args):
         p.Headstatus = '{} {}'.format(args[0] if args else '', args[1] if len(args) > 1 else '').strip()
     elif address == '/bridge/head/calib':
         p.Calibration = str(args[0]) if args else ''
+    elif address == '/bridge/head/angles':  # tilt, yaw, roll, misfit; nothing = not measured
+        a = list(args)
+        if len(a) >= 4:
+            p.Measuredtilt, p.Measuredyaw, p.Measuredroll, p.Measuredmisfit = [round(float(v), 2) for v in a[:4]]
+        else:
+            p.Measuredtilt = p.Measuredyaw = p.Measuredroll = 0
+            p.Measuredmisfit = -1
+    elif address == '/bridge/head/verify':
+        p.Verify = str(args[0]) if args else ''
     elif address == '/bridge/head/stats':
         fps, ms = (list(args) + [0, 0])[:2]
         p.Headfps = fps
